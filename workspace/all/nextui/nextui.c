@@ -468,6 +468,79 @@ static char slot_path[256];
 static char preview_path[256];
 static int animationdirection = 0;
 
+// BrickedUI: pinned PAUSED live screenshot dock & Hold-MENU shrink/resume state
+static char bricked_suspended_rom[256] = {0};
+static char bricked_suspended_shot[256] = {0};
+static SDL_Surface* bricked_suspended_surf = NULL;
+static int bricked_just_shrunk = 0;
+static uint32_t bricked_menu_press_ms = 0;
+static int bricked_menu_hold_fired = 0;
+#define BRICKED_MENU_HOLD_MS 350
+
+static void readyResumePath(char* rom_path, int type);
+static void loadBrickedSuspended(void) {
+	bricked_suspended_rom[0] = '\0';
+	bricked_suspended_shot[0] = '\0';
+	if (bricked_suspended_surf) { SDL_FreeSurface(bricked_suspended_surf); bricked_suspended_surf = NULL; }
+	if (!exists(BRICKED_SUSPENDED_PATH)) return;
+	char rel_path[256];
+	getFile(BRICKED_SUSPENDED_PATH, rel_path, sizeof(rel_path));
+	trimTrailingNewlines(rel_path);
+	if (!rel_path[0]) return;
+	snprintf(bricked_suspended_rom, sizeof(bricked_suspended_rom), "%s%s", SDCARD_PATH, rel_path);
+	if (!exists(bricked_suspended_rom)) {
+		bricked_suspended_rom[0] = '\0';
+		unlink(BRICKED_SUSPENDED_PATH);
+		return;
+	}
+	readyResumePath(bricked_suspended_rom, ENTRY_ROM);
+	if (has_preview && exists(preview_path)) {
+		strncpy(bricked_suspended_shot, preview_path, sizeof(bricked_suspended_shot) - 1);
+		SDL_Surface* bmp = IMG_Load(bricked_suspended_shot);
+		if (bmp) {
+			bricked_suspended_surf = SDL_ConvertSurfaceFormat(bmp, screen->format->format, 0);
+			SDL_FreeSurface(bmp);
+		}
+	}
+	bricked_just_shrunk = 1;
+}
+
+static void getBrickedDockRect(SDL_Rect* card, SDL_Rect* shot) {
+	int shot_w = SCALE1(72); // exact 3:2 GBA thumbnail
+	int shot_h = SCALE1(48);
+	int pad = SCALE1(4);
+	int hdr_h = SCALE1(12);
+	card->w = shot_w + pad * 2;
+	card->h = hdr_h + shot_h + pad * 2;
+	card->x = screen->w - card->w - SCALE1(PADDING);
+	card->y = screen->h - card->h - SCALE1(PADDING + PILL_SIZE + 4);
+	shot->x = card->x + pad;
+	shot->y = card->y + hdr_h + pad;
+	shot->w = shot_w;
+	shot->h = shot_h;
+}
+
+static void drawBrickedPausedDock(SDL_Surface* target) {
+	if (!bricked_suspended_rom[0]) return;
+	SDL_Rect card, shot;
+	getBrickedDockRect(&card, &shot);
+	SDL_FillRect(target, &card, SDL_MapRGBA(target->format, 28, 32, 38, 255));
+	SDL_Rect hdr = { card.x + 2, card.y + 2, card.w - 4, SCALE1(11) };
+	SDL_FillRect(target, &hdr, SDL_MapRGBA(target->format, 34, 160, 98, 255));
+	SDL_LockMutex(fontMutex);
+	SDL_Surface* lbl = TTF_RenderUTF8_Blended(font.tiny, "PAUSED", COLOR_WHITE);
+	SDL_UnlockMutex(fontMutex);
+	if (lbl) {
+		SDL_BlitSurface(lbl, NULL, target, &(SDL_Rect){ hdr.x + SCALE1(6), hdr.y + (hdr.h - lbl->h) / 2 });
+		SDL_FreeSurface(lbl);
+	}
+	if (bricked_suspended_surf) {
+		SDL_BlitScaled(bricked_suspended_surf, NULL, target, &shot);
+	} else {
+		SDL_FillRect(target, &shot, SDL_MapRGBA(target->format, 16, 18, 22, 255));
+	}
+}
+
 static int restore_depth = -1;
 static int restore_relative = -1;
 static int restore_selected = 0;
@@ -2285,6 +2358,7 @@ int main (int argc, char *argv[]) {
 		unlink(GAME_SWITCHER_PERSIST_PATH);
 		currentScreen = SCREEN_GAMESWITCHER;
 	}
+	loadBrickedSuspended();
 
 	// add a nice fade into the game switcher
 	if(currentScreen == SCREEN_GAMESWITCHER)
@@ -2494,7 +2568,28 @@ int main (int argc, char *argv[]) {
 			}
 		}
 		else {
-			if (PAD_tappedMenu(now)) {
+			if (PAD_justPressed(BTN_MENU)) {
+				bricked_menu_press_ms = now;
+				bricked_menu_hold_fired = 0;
+			}
+			if (PAD_isPressed(BTN_MENU) && !bricked_menu_hold_fired && bricked_suspended_rom[0] && exists(bricked_suspended_rom)) {
+				if (now - bricked_menu_press_ms >= BRICKED_MENU_HOLD_MS) {
+					// BrickedUI: Long-press MENU zooms pinned PAUSED game back to full screen and resumes
+					bricked_menu_hold_fired = 1;
+					if (bricked_suspended_surf && CFG_getMenuTransitions()) {
+						SDL_Rect card, shot;
+						getBrickedDockRect(&card, &shot);
+						GFX_animateSurface(bricked_suspended_surf, shot.x, shot.y, 0, 0, screen->w, screen->h, 140, 255, 255, LAYER_THUMBNAIL);
+					}
+					readyResumePath(bricked_suspended_rom, ENTRY_ROM);
+					should_resume = can_resume;
+					startgame = 1;
+					openRom(bricked_suspended_rom, NULL);
+					dirty = 1;
+				}
+			}
+			if (!bricked_menu_hold_fired && PAD_tappedMenu(now)) {
+				// Tap MENU always opens Quick Menu / Settings
 				currentScreen = SCREEN_QUICKMENU;
 				qm_col = 0;
 				qm_row = 0;
@@ -3049,11 +3144,20 @@ int main (int argc, char *argv[]) {
 
 				// buttons
 				if (show_setting && !GetHDMI()) GFX_blitHardwareHints(screen, show_setting);
+				else if (bricked_suspended_rom[0]) GFX_blitButtonGroup((char*[]){ "HOLD MENU","RESUME",  NULL }, 0, screen, 0);
 				else if (can_resume) GFX_blitButtonGroup((char*[]){ "X","RESUME",  NULL }, 0, screen, 0);
 				else GFX_blitButtonGroup((char*[]){
 					BTN_SLEEP==BTN_POWER?"POWER":"MENU",
 					BTN_SLEEP==BTN_POWER||simple_mode?"SLEEP":"INFO",
 					NULL }, 0, screen, 0);
+
+				drawBrickedPausedDock(screen);
+				if (bricked_just_shrunk && bricked_suspended_surf && CFG_getMenuTransitions()) {
+					SDL_Rect card, shot;
+					getBrickedDockRect(&card, &shot);
+					GFX_animateSurface(bricked_suspended_surf, 0, 0, shot.x, shot.y, shot.w, shot.h, 160, 255, 255, LAYER_THUMBNAIL);
+					bricked_just_shrunk = 0;
+				}
 
 				if (total==0) {
 					if (stack->count>1) {
@@ -3430,6 +3534,7 @@ int main (int argc, char *argv[]) {
 	if(blackBG)	SDL_FreeSurface(blackBG);
 	if (folderbgbmp) SDL_FreeSurface(folderbgbmp);
 	if (thumbbmp) SDL_FreeSurface(thumbbmp);
+	if (bricked_suspended_surf) SDL_FreeSurface(bricked_suspended_surf);
 
 	QuitSettings();
 }

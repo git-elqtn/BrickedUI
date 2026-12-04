@@ -14,15 +14,20 @@ int setFastForward(int enable) {
 
 static uint32_t buttons = 0; // RETRO_DEVICE_ID_JOYPAD_* buttons
 static int ignore_menu = 0;
+static uint32_t menu_press_ms = 0;
+static int menu_hold_triggered = 0;
+#define BRICKED_MENU_HOLD_MS 350
 void input_poll_callback(void) {
 	PAD_poll();
 
 	int show_setting = 0;
 	PWR_update(NULL, &show_setting, Menu_beforeSleep, Menu_afterSleep);
 
-	// I _think_ this can stay as is...
+	// BrickedUI: Tap MENU = Pause/Settings Menu; Hold MENU (350ms) = shrink-to-home (auto-save + screenshot)
 	if (PAD_justPressed(BTN_MENU)) {
 		ignore_menu = 0;
+		menu_press_ms = SDL_GetTicks();
+		menu_hold_triggered = 0;
 	}
 	if (PAD_isPressed(BTN_MENU) && (PAD_isPressed(BTN_PLUS) || PAD_isPressed(BTN_MINUS))) {
 		ignore_menu = 1;
@@ -34,7 +39,17 @@ void input_poll_callback(void) {
 		Menu_saveState();
 		putFile(GAME_SWITCHER_PERSIST_PATH, game.path + strlen(SDCARD_PATH));
 		GFX_clear(screen);
-
+	}
+	if (PAD_isPressed(BTN_MENU) && !ignore_menu && !menu_hold_triggered) {
+		if (SDL_GetTicks() - menu_press_ms >= BRICKED_MENU_HOLD_MS) {
+			menu_hold_triggered = 1;
+			ignore_menu = 1;
+			newScreenshot = 1;
+			quit = 1;
+			Menu_saveState();
+			putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
+			GFX_clear(screen);
+		}
 	}
 
 	if (PAD_justPressed(BTN_POWER)) {
@@ -175,7 +190,8 @@ void input_poll_callback(void) {
 		}
 	}
 
-	if (!ignore_menu && PAD_justReleased(BTN_MENU)) {
+	if (!ignore_menu && !menu_hold_triggered && PAD_justReleased(BTN_MENU)) {
+		// BrickedUI: Tap MENU opens In-Game Pause/Settings Menu
 		show_menu = 1;
 	}
 
