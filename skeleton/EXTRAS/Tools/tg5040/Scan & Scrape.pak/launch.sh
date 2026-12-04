@@ -118,7 +118,7 @@ for sys_dir in "$ROMS_DIR"/*; do
         [ -f "$rom" ] || continue
         fname="$(basename "$rom")"
         case "$fname" in
-            .*|*.txt|*.xml|*.png|*.jpg|*.sav|*.srm) continue ;;
+            .*|*.txt|*.xml|*.png|*.jpg|*.sav|*.srm|*[Bb][Ii][Oo][Ss]*|scph*|disksys.rom) continue ;;
         esac
         base="${fname%.*}"
         [ -f "$media_dir/$base.png" ] && continue
@@ -150,7 +150,7 @@ for sys_dir in "$ROMS_DIR"/*; do
         [ -f "$rom" ] || continue
         fname="$(basename "$rom")"
         case "$fname" in
-            .*|*.txt|*.xml|*.png|*.jpg|*.sav|*.srm) continue ;;
+            .*|*.txt|*.xml|*.png|*.jpg|*.sav|*.srm|*[Bb][Ii][Oo][Ss]*|scph*|disksys.rom) continue ;;
         esac
         base="${fname%.*}"
         art_path="$media_dir/$base.png"

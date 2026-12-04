@@ -714,6 +714,15 @@ static int hasCollections(void) {
 	closedir(dh);
 	return has;
 }
+static int isBiosFile(const char* name) {
+	if (!name || !name[0]) return 0;
+	char low[256];
+	size_t i = 0;
+	for (; name[i] && i < sizeof(low) - 1; i++) low[i] = (char)tolower((unsigned char)name[i]);
+	low[i] = '\0';
+	return strstr(low, "bios") != NULL || strncmp(low, "scph", 4) == 0 || strcmp(low, "disksys.rom") == 0;
+}
+
 static int hasRoms(char* dir_name) {
 	int has = 0;
 	char emu_name[256];
@@ -730,7 +739,7 @@ static int hasRoms(char* dir_name) {
 	if (dh!=NULL) {
 		struct dirent *dp;
 		while((dp = readdir(dh)) != NULL) {
-			if (hide(dp->d_name)) continue;
+			if (hide(dp->d_name) || isBiosFile(dp->d_name)) continue;
 			has = 1;
 			break;
 		}
@@ -1073,6 +1082,7 @@ static void addEntries(Array* entries, char* path) {
 		tmp = full_path + strlen(full_path);
 		while((dp = readdir(dh)) != NULL) {
 			if (hide(dp->d_name)) continue;
+			if (prefixMatch(ROMS_PATH, path) && isBiosFile(dp->d_name)) continue;
 			strcpy(tmp, dp->d_name);
 			int is_dir = dp->d_type==DT_DIR;
 			int type;
@@ -2699,7 +2709,7 @@ int main (int argc, char *argv[]) {
 			}
 			if (bricked_cfg.open) {
 				if (bricked_cfg.sub_mode == 2) {
-					// Inline 240x160 Wi-Fi Password Pixel Keyboard
+					// Inline 240x160 Pixel Keyboard (Wi-Fi Password & RA Account)
 					if (PAD_justRepeated(BTN_UP)) { bricked_cfg.kb_row = (bricked_cfg.kb_row + 3) % 4; BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV); dirty = 1; }
 					else if (PAD_justRepeated(BTN_DOWN)) { bricked_cfg.kb_row = (bricked_cfg.kb_row + 1) % 4; BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT); dirty = 1; }
 					else if (PAD_justRepeated(BTN_LEFT)) { bricked_cfg.kb_col = (bricked_cfg.kb_col + 9) % 10; BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV); dirty = 1; }
@@ -2725,15 +2735,37 @@ int main (int argc, char *argv[]) {
 						}
 					}
 					else if (PAD_justPressed(BTN_START)) {
-						WIFI_connectPass(bricked_cfg.kb_target_ssid, (WifiSecurityType)bricked_cfg.kb_target_sec, bricked_cfg.kb_buf);
-						snprintf(bricked_cfg.status_msg, sizeof(bricked_cfg.status_msg), "Connecting to %.24s...", bricked_cfg.kb_target_ssid);
-						bricked_cfg.sub_mode = 0;
-						bricked_last_poll_ms = 0;
+						if (bricked_cfg.kb_mode == 1) {
+							CFG_setRAUsername(bricked_cfg.kb_buf);
+							snprintf(bricked_cfg.ra_user, sizeof(bricked_cfg.ra_user), "%s", bricked_cfg.kb_buf);
+							bricked_cfg.kb_mode = 2;
+							bricked_cfg.kb_buf[0] = '\0';
+							bricked_cfg.kb_len = 0;
+							bricked_cfg.kb_row = 1;
+							bricked_cfg.kb_col = 0;
+							bricked_cfg.kb_shift = 0;
+						} else if (bricked_cfg.kb_mode == 2) {
+							CFG_setRAPassword(bricked_cfg.kb_buf);
+							snprintf(bricked_cfg.status_msg, sizeof(bricked_cfg.status_msg), "RA Account Saved");
+							bricked_cfg.kb_mode = 0;
+							bricked_cfg.sub_mode = 0;
+							bricked_last_poll_ms = 0;
+						} else {
+							WIFI_connectPass(bricked_cfg.kb_target_ssid, (WifiSecurityType)bricked_cfg.kb_target_sec, bricked_cfg.kb_buf);
+							snprintf(bricked_cfg.status_msg, sizeof(bricked_cfg.status_msg), "Connecting to %.24s...", bricked_cfg.kb_target_ssid);
+							bricked_cfg.sub_mode = 0;
+							bricked_last_poll_ms = 0;
+						}
 						BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 						dirty = 1;
 					}
 					else if (PAD_justPressed(BTN_B)) {
-						bricked_cfg.sub_mode = 1;
+						if (bricked_cfg.kb_mode == 1 || bricked_cfg.kb_mode == 2) {
+							bricked_cfg.kb_mode = 0;
+							bricked_cfg.sub_mode = 0;
+						} else {
+							bricked_cfg.sub_mode = 1;
+						}
 						BrickedUI_playSFX(BRICKED_SFX_BACK);
 						dirty = 1;
 					}
@@ -2778,6 +2810,7 @@ int main (int argc, char *argv[]) {
 						} else {
 							snprintf(bricked_cfg.kb_target_ssid, sizeof(bricked_cfg.kb_target_ssid), "%s", bricked_cfg.scan_names[sel]);
 							bricked_cfg.kb_target_sec = (int)sec;
+							bricked_cfg.kb_mode = 0;
 							bricked_cfg.kb_buf[0] = '\0';
 							bricked_cfg.kb_len = 0;
 							bricked_cfg.kb_row = 1;
@@ -2855,16 +2888,17 @@ int main (int argc, char *argv[]) {
 					}
 				}
 				else {
-					int max_rows = (bricked_cfg.tab == 0) ? 6 : ((bricked_cfg.tab == 1) ? 1 : ((bricked_cfg.tab == 2) ? 3 : 2));
+					static const int tab_rows[5] = { 7, 10, 6, 3, 1 };
+					int max_rows = (bricked_cfg.tab >= 0 && bricked_cfg.tab < 5) ? tab_rows[bricked_cfg.tab] : 1;
 					if (PAD_justPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
-						bricked_cfg.tab = (bricked_cfg.tab + 3) % 4;
+						bricked_cfg.tab = (bricked_cfg.tab + 4) % 5;
 						bricked_cfg.idx = 0;
 						bricked_cfg.status_msg[0] = '\0';
 						BrickedUI_playSFX(BRICKED_SFX_TAB);
 						dirty = 1;
 					}
 					else if (PAD_justPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) {
-						bricked_cfg.tab = (bricked_cfg.tab + 1) % 4;
+						bricked_cfg.tab = (bricked_cfg.tab + 1) % 5;
 						bricked_cfg.idx = 0;
 						bricked_cfg.status_msg[0] = '\0';
 						BrickedUI_playSFX(BRICKED_SFX_TAB);
@@ -2883,6 +2917,7 @@ int main (int argc, char *argv[]) {
 					else if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_START)) {
 						bricked_cfg.open = 0;
 						bricked_cfg.sub_mode = 0;
+						bricked_cfg.kb_mode = 0;
 						BrickedUI_playSFX(BRICKED_SFX_BACK);
 						dirty = 1;
 					}
@@ -2904,6 +2939,14 @@ int main (int argc, char *argv[]) {
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
 							else if (bricked_cfg.idx == 5) {
+								int nc = GetColortemp() + (is_l ? -1 : 1);
+								if (nc < 0) nc = 0;
+								if (nc > 40) nc = 40;
+								SetColortemp(nc);
+								bricked_cfg.colortemp = nc;
+								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
+							}
+							else if (bricked_cfg.idx == 6) {
 								int nv = GetVolume() + (is_l ? -1 : 1);
 								if (nv < 0) nv = 0;
 								if (nv > 20) nv = 20;
@@ -2912,9 +2955,51 @@ int main (int argc, char *argv[]) {
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
 						}
-						else if (bricked_cfg.tab == 1 && is_a) {
-							Entry* pak = entryFromPakName("Scan & Scrape");
-							if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+						else if (bricked_cfg.tab == 1) {
+							static const int st_opts[6] = { 0, 15, 30, 60, 120, 300 };
+							static const int sl_opts[6] = { 0, 30, 60, 120, 300, 600 };
+							if (bricked_cfg.idx == 0) {
+								int cur = (int)CFG_getScreenTimeoutSecs(), ci = 0;
+								for (int k = 0; k < 6; k++) if (st_opts[k] == cur) { ci = k; break; }
+								ci = (ci + (is_l ? 5 : 1)) % 6;
+								CFG_setScreenTimeoutSecs((uint32_t)st_opts[ci]);
+								bricked_cfg.screen_timeout = st_opts[ci];
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 1) {
+								int cur = (int)CFG_getSuspendTimeoutSecs(), ci = 0;
+								for (int k = 0; k < 6; k++) if (sl_opts[k] == cur) { ci = k; break; }
+								ci = (ci + (is_l ? 5 : 1)) % 6;
+								CFG_setSuspendTimeoutSecs((uint32_t)sl_opts[ci]);
+								bricked_cfg.suspend_timeout = sl_opts[ci];
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 2) { CFG_setClock24H(!CFG_getClock24H()); bricked_cfg.clock_24h = CFG_getClock24H(); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 3) { CFG_setNTP(!CFG_getNTP()); bricked_cfg.ntp_on = CFG_getNTP(); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 4) { CFG_setHaptics(!CFG_getHaptics()); bricked_cfg.haptics = CFG_getHaptics(); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 5) { CFG_setMuteLEDs(!CFG_getMuteLEDs()); bricked_cfg.mute_leds = CFG_getMuteLEDs(); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 6) {
+								int nf = (CFG_getSaveFormat() + (is_l ? 2 : 1)) % 3;
+								CFG_setSaveFormat(nf);
+								bricked_cfg.save_format = nf;
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 7) {
+								int nf = (CFG_getStateFormat() + (is_l ? 2 : 1)) % 3;
+								CFG_setStateFormat(nf);
+								bricked_cfg.state_format = nf;
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 8 && is_a) {
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+								cleanupImageLoaderPool();
+								PWR_powerOff(1);
+							}
+							else if (bricked_cfg.idx == 9 && is_a) {
+								BrickedUI_playSFX(BRICKED_SFX_QUIT);
+								cleanupImageLoaderPool();
+								PWR_powerOff(0);
+							}
 						}
 						else if (bricked_cfg.tab == 2) {
 							if (bricked_cfg.idx == 0 && WIFI_supported()) {
@@ -2945,6 +3030,27 @@ int main (int argc, char *argv[]) {
 							else if (bricked_cfg.idx == 2 && is_a) {
 								Entry* pak = entryFromPakName("Wi-Fi Drop");
 								if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+							}
+							else if (bricked_cfg.idx == 3) {
+								CFG_setRAEnable(!CFG_getRAEnable());
+								bricked_cfg.ra_enabled = CFG_getRAEnable();
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 4) {
+								CFG_setRAHardcoreMode(!CFG_getRAHardcoreMode());
+								bricked_cfg.ra_hardcore = CFG_getRAHardcoreMode();
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 5 && is_a) {
+								const char* u = CFG_getRAUsername();
+								bricked_cfg.kb_mode = 1;
+								snprintf(bricked_cfg.kb_buf, sizeof(bricked_cfg.kb_buf), "%s", u ? u : "");
+								bricked_cfg.kb_len = (int)strlen(bricked_cfg.kb_buf);
+								bricked_cfg.kb_row = 1;
+								bricked_cfg.kb_col = 0;
+								bricked_cfg.kb_shift = 0;
+								bricked_cfg.sub_mode = 2;
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 							}
 						}
 						else if (bricked_cfg.tab == 3) {
@@ -2985,6 +3091,16 @@ int main (int argc, char *argv[]) {
 								bricked_cfg.sub_mode = 3;
 								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 							}
+							else if (bricked_cfg.idx == 2) {
+								int ns = (GetAudioSink() + (is_l ? 2 : 1)) % 3;
+								SetAudioSink(ns);
+								bricked_cfg.audio_sink = ns;
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+						}
+						else if (bricked_cfg.tab == 4 && is_a) {
+							Entry* pak = entryFromPakName("Scan & Scrape");
+							if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
 						}
 						(void)is_r;
 						dirty = 1;
@@ -3025,13 +3141,27 @@ int main (int argc, char *argv[]) {
 			}
 			else {
 				if (PAD_justPressed(BTN_START) || (!bricked_menu_hold_fired && PAD_tappedMenu(now))) {
-					// BrickedUI: Tap MENU or START opens 240x160 4-tab Settings Hub
+					// BrickedUI: Tap MENU or START opens 240x160 5-tab Settings Hub
 					bricked_cfg.open = 1;
 					bricked_cfg.sub_mode = 0;
+					bricked_cfg.kb_mode = 0;
 					bricked_cfg.status_msg[0] = '\0';
 					bricked_cfg.slide = 0.0f;
 					bricked_cfg.brightness = GetBrightness();
+					bricked_cfg.colortemp = GetColortemp();
 					bricked_cfg.volume = GetVolume();
+					bricked_cfg.screen_timeout = (int)CFG_getScreenTimeoutSecs();
+					bricked_cfg.suspend_timeout = (int)CFG_getSuspendTimeoutSecs();
+					bricked_cfg.clock_24h = CFG_getClock24H();
+					bricked_cfg.ntp_on = CFG_getNTP();
+					bricked_cfg.haptics = CFG_getHaptics();
+					bricked_cfg.mute_leds = CFG_getMuteLEDs();
+					bricked_cfg.save_format = CFG_getSaveFormat();
+					bricked_cfg.state_format = CFG_getStateFormat();
+					bricked_cfg.audio_sink = GetAudioSink();
+					bricked_cfg.ra_enabled = CFG_getRAEnable();
+					bricked_cfg.ra_hardcore = CFG_getRAHardcoreMode();
+					{ const char* u = CFG_getRAUsername(); snprintf(bricked_cfg.ra_user, sizeof(bricked_cfg.ra_user), "%s", u ? u : ""); }
 					bricked_last_poll_ms = 0;
 					BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 					dirty = 1;
@@ -3602,7 +3732,20 @@ int main (int argc, char *argv[]) {
 					int is_chg = 0;
 					PLAT_getBatteryStatusFine(&is_chg, &bricked_bat_pct);
 					bricked_cfg.brightness = GetBrightness();
+					bricked_cfg.colortemp = GetColortemp();
 					bricked_cfg.volume = GetVolume();
+					bricked_cfg.screen_timeout = (int)CFG_getScreenTimeoutSecs();
+					bricked_cfg.suspend_timeout = (int)CFG_getSuspendTimeoutSecs();
+					bricked_cfg.clock_24h = CFG_getClock24H();
+					bricked_cfg.ntp_on = CFG_getNTP();
+					bricked_cfg.haptics = CFG_getHaptics();
+					bricked_cfg.mute_leds = CFG_getMuteLEDs();
+					bricked_cfg.save_format = CFG_getSaveFormat();
+					bricked_cfg.state_format = CFG_getStateFormat();
+					bricked_cfg.audio_sink = GetAudioSink();
+					bricked_cfg.ra_enabled = CFG_getRAEnable();
+					bricked_cfg.ra_hardcore = CFG_getRAHardcoreMode();
+					{ const char* u = CFG_getRAUsername(); snprintf(bricked_cfg.ra_user, sizeof(bricked_cfg.ra_user), "%s", u ? u : ""); }
 					bricked_cfg.wifi_on = WIFI_enabled();
 					bricked_cfg.wifi_connected = bricked_cfg.wifi_on && WIFI_connected();
 					if (bricked_cfg.wifi_connected) {

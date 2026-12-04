@@ -783,7 +783,8 @@ const char* BrickedUI_statusTagLabel(BrickedStatusTag tag) {
 
 void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct) {
 	uint32_t col = accent_rgb;
-	if (battery_pct > 0 && battery_pct <= 15) col = 0xE86820;
+	if (CFG_getMuteLEDs()) col = 0x000000u;
+	else if (battery_pct > 0 && battery_pct <= 15) col = 0xE86820;
 	else if (has_paused_game) col = THEMES[cur_theme].accent;
 	col &= 0xFFFFFFu;
 	if (col == last_led_col) return; // throttled: only write sysfs when color actually changes
@@ -894,11 +895,17 @@ static void drawTopBar(SDL_Surface* s, const char** tab_names, int tab_count, in
 	snprintf(cnt, sizeof(cnt), "%d/%d", total > 0 ? (selected + 1) : 0, total);
 	drawVWFClipped(s, cnt, 144, y + 5, 34, th->muted, 0);
 
-	// Clock (HH:MM)
+	// Clock (24h or 12h per CFG_getClock24H)
 	time_t now = time(NULL);
 	struct tm* lt = localtime(&now);
-	char clk[8] = "12:00";
-	if (lt) snprintf(clk, sizeof(clk), "%02d:%02d", lt->tm_hour, lt->tm_min);
+	char clk[10] = "12:00";
+	if (lt) {
+		if (CFG_getClock24H()) snprintf(clk, sizeof(clk), "%02d:%02d", lt->tm_hour, lt->tm_min);
+		else {
+			int h12 = lt->tm_hour % 12; if (h12 == 0) h12 = 12;
+			snprintf(clk, sizeof(clk), "%2d:%02d", h12, lt->tm_min);
+		}
+	}
 	drawVWF(s, clk, 179, y + 5, th->ink, 0);
 
 	// Actual Battery Percentage + mini icon
@@ -1137,6 +1144,29 @@ char BrickedUI_kbChar(int shift, int row, int col) {
 	return KB_LOWER[row][col];
 }
 
+static const char* fmtTimeout(int secs, char* buf, size_t sz) {
+	if (secs <= 0) return "Off";
+	if (secs < 60) { snprintf(buf, sz, "%ds", secs); return buf; }
+	snprintf(buf, sz, "%dm", secs / 60);
+	return buf;
+}
+
+static void drawSettingsRows240(SDL_Surface* s, int x, int y, int w, const char** labels, const char** vals, int count, int sel_idx, const BrickedTheme* th) {
+	const int max_vis = 6;
+	int win = (sel_idx >= max_vis) ? (sel_idx - max_vis + 1) : 0;
+	if (count > max_vis && win > count - max_vis) win = count - max_vis;
+	if (win < 0) win = 0;
+	for (int k = 0; k < max_vis && (win + k) < count; k++) {
+		int i = win + k;
+		int ry = y + 21 + k * 16, sel = (i == sel_idx);
+		if (sel) pxNotchedRect(s, x + 6, ry - 1, w - 12, 14, th->floor);
+		drawVWF(s, labels[i], x + 11, ry + 2, sel ? th->accent : th->ink, sel);
+		int vw = measureVWF(vals[i], 1);
+		pxNotchedRect(s, x + w - vw - 18, ry, vw + 10, 11, sel ? th->accent : 0x282C34);
+		drawVWF(s, vals[i], x + w - vw - 13, ry + 2, 0xFFFFFF, 1);
+	}
+}
+
 static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, BrickedViewMode view_mode, int cart_mode) {
 	const BrickedTheme* th = &THEMES[cur_theme];
 	cfg->slide += (1.0f - cfg->slide) * 0.30f;
@@ -1146,16 +1176,17 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 	drawSculptedFrame(s, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
 	fillRect(s, x + 2, y + 2, w - 4, 15, th->ink);
 
-	// Sub-mode 2: Inline 240x160 On-Screen Pixel Keyboard for Wi-Fi Password
+	// Sub-mode 2: Inline 240x160 On-Screen Pixel Keyboard (Wi-Fi Password & RA Account)
 	if (cfg->sub_mode == 2) {
 		char khdr[80];
-		snprintf(khdr, sizeof(khdr), "Pass: %s", cfg->kb_target_ssid[0] ? cfg->kb_target_ssid : "Wi-Fi");
+		if (cfg->kb_mode == 1) snprintf(khdr, sizeof(khdr), "RA Username");
+		else if (cfg->kb_mode == 2) snprintf(khdr, sizeof(khdr), "RA Password");
+		else snprintf(khdr, sizeof(khdr), "Pass: %s", cfg->kb_target_ssid[0] ? cfg->kb_target_ssid : "Wi-Fi");
 		drawVWFClipped(s, khdr, x + 7, y + 6, 152, 0xFFFFFF, 1);
 		const char* mlbl = (cfg->kb_shift == 1) ? "ABC" : ((cfg->kb_shift == 2) ? "SYM" : "abc");
 		pxNotchedRect(s, x + w - 34, y + 4, 28, 11, th->accent);
 		drawVWF(s, mlbl, x + w - 28, y + 6, 0xFFFFFF, 1);
 
-		// Password input box
 		fillRect(s, x + 7, y + 21, w - 14, 15, 0xFFFFFF);
 		fillRect(s, x + 7, y + 21, w - 14, 1, th->barLine);
 		fillRect(s, x + 7, y + 35, w - 14, 1, th->ink);
@@ -1164,7 +1195,6 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 		snprintf(disp, sizeof(disp), "%s%s", cfg->kb_buf + start_c, ((anim_tick / 18) % 2 == 0) ? "_" : "");
 		drawVWFClipped(s, disp, x + 11, y + 25, w - 22, th->ink, 1);
 
-		// 4x10 pixel key grid
 		for (int r = 0; r < 4; r++) {
 			for (int c = 0; c < 10; c++) {
 				int kx = x + 7 + c * 21;
@@ -1177,7 +1207,7 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 				drawVWF(s, chs, kx + (19 - cw) / 2, ky + 4, sel ? 0xFFFFFF : th->ink, sel);
 			}
 		}
-		drawVWFClipped(s, "A:Type * X:Del * Y:Case * START:Join", x + 8, y + 114, w - 16, th->muted, 0);
+		drawVWFClipped(s, "A:Type * X:Del * Y:Case * START:Save", x + 8, y + 114, w - 16, th->muted, 0);
 		return;
 	}
 
@@ -1217,84 +1247,83 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 		return;
 	}
 
-	// Main 4-Tab Header
-	const char* tabs[4] = { "Display", "Scrape", "Wi-Fi", "BT" };
-	for (int i = 0; i < 4; i++) {
-		int tx = x + 6 + i * 53, active = (i == cfg->tab);
-		if (active) pxNotchedRect(s, tx, y + 4, 49, 11, th->accent);
-		drawVWF(s, tabs[i], tx + (49 - measureVWF(tabs[i], active)) / 2, y + 6, active ? 0xFFFFFF : 0x9AA4B2, active);
+	// Main 5-Tab Header (Display | System | Wi-Fi | BT | Scrape)
+	const char* tabs[5] = { "Display", "System", "Wi-Fi", "BT", "Scrape" };
+	for (int i = 0; i < 5; i++) {
+		int tx = x + 6 + i * 43, active = (i == cfg->tab);
+		if (active) pxNotchedRect(s, tx, y + 4, 41, 11, th->accent);
+		drawVWF(s, tabs[i], tx + (41 - measureVWF(tabs[i], active)) / 2, y + 6, active ? 0xFFFFFF : 0x9AA4B2, active);
 	}
 
 	if (cfg->tab == 0) {
-		char brt_s[16], vol_s[16];
+		char brt_s[16], tmp_s[16], vol_s[16];
 		snprintf(brt_s, sizeof(brt_s), "< %d/10 >", cfg->brightness);
+		snprintf(tmp_s, sizeof(tmp_s), "< %d/40 >", cfg->colortemp);
 		snprintf(vol_s, sizeof(vol_s), "< %d/20 >", cfg->volume);
-		const char* labels[6] = { "Shell Theme", "UI Sound SFX", "Home Layout", "Art Style", "Brightness", "Volume" };
-		const char* vals[6] = {
+		const char* labels[7] = { "Shell Theme", "UI Sound SFX", "Home Layout", "Art Style", "Brightness", "Color Temp", "Volume" };
+		const char* vals[7] = {
 			THEMES[cur_theme].name,
 			sfx_enabled ? "ON" : "OFF",
 			view_mode == BRICKED_VIEW_SHELF ? "Shelf" : "List",
 			cart_mode ? "Cartridge" : "Box Art",
 			brt_s,
+			tmp_s,
 			vol_s
 		};
-		for (int i = 0; i < 6; i++) {
-			int ry = y + 21 + i * 16, sel = (i == cfg->idx);
-			if (sel) pxNotchedRect(s, x + 6, ry - 1, w - 12, 14, th->floor);
-			drawVWF(s, labels[i], x + 11, ry + 2, sel ? th->accent : th->ink, sel);
-			int vw = measureVWF(vals[i], 1);
-			pxNotchedRect(s, x + w - vw - 18, ry, vw + 10, 11, sel ? th->accent : 0x282C34);
-			drawVWF(s, vals[i], x + w - vw - 13, ry + 2, 0xFFFFFF, 1);
-		}
+		drawSettingsRows240(s, x, y, w, labels, vals, 7, cfg->idx, th);
 	} else if (cfg->tab == 1) {
+		char st_b[12], sl_b[12];
+		const char* fmt_names[3] = { "NextUI", "RetroArch", "Legacy" };
+		const char* labels[10] = {
+			"Screen Timeout", "Sleep Timeout", "24-Hour Clock", "Network Time",
+			"Haptics", "Mute LEDs", "Save Format", "State Format",
+			"Reboot Device", "Power Off"
+		};
+		const char* vals[10] = {
+			fmtTimeout(cfg->screen_timeout, st_b, sizeof(st_b)),
+			fmtTimeout(cfg->suspend_timeout, sl_b, sizeof(sl_b)),
+			cfg->clock_24h ? "24H" : "12H",
+			cfg->ntp_on ? "ON" : "OFF",
+			cfg->haptics ? "ON" : "OFF",
+			cfg->mute_leds ? "ON" : "OFF",
+			fmt_names[cfg->save_format % 3],
+			fmt_names[cfg->state_format % 3],
+			"Run >",
+			"Run >"
+		};
+		drawSettingsRows240(s, x, y, w, labels, vals, 10, cfg->idx, th);
+	} else if (cfg->tab == 2) {
+		char ra_u[24];
+		snprintf(ra_u, sizeof(ra_u), "%s", cfg->ra_user[0] ? cfg->ra_user : "Set User >");
+		const char* rlbl[6] = { "Wi-Fi Radio", "Scan & Connect", "Wi-Fi ROM Drop", "RetroAchieve", "RA Hardcore", "RA Account" };
+		const char* rval[6] = {
+			cfg->wifi_on ? "ON" : "OFF",
+			(cfg->wifi_connected && cfg->wifi_ssid[0]) ? cfg->wifi_ssid : "Scan >",
+			"Launch >",
+			cfg->ra_enabled ? "ON" : "OFF",
+			cfg->ra_hardcore ? "ON" : "OFF",
+			ra_u
+		};
+		drawSettingsRows240(s, x, y, w, rlbl, rval, 6, cfg->idx, th);
+	} else if (cfg->tab == 3) {
+		const char* sink_names[3] = { "Speaker", "Bluetooth", "USB DAC" };
+		const char* rlbl[3] = { "Bluetooth Radio", "Scan & Pair Device", "Audio Output" };
+		const char* rval[3] = {
+			cfg->bt_on ? "ON" : "OFF",
+			cfg->bt_connected ? "Connected" : "Scan >",
+			sink_names[cfg->audio_sink % 3]
+		};
+		drawSettingsRows240(s, x, y, w, rlbl, rval, 3, cfg->idx, th);
+		drawVWF(s, cfg->bt_connected ? "Status: Device Connected" : "Status: Ready for Audio / Pads", x + 12, y + 84, cfg->bt_connected ? th->accent : th->ink, cfg->bt_connected);
+		if (cfg->status_msg[0]) drawVWFClipped(s, cfg->status_msg, x + 12, y + 99, w - 24, th->accent, 1);
+		else drawVWF(s, "Supports BT Audio & Gamepads", x + 12, y + 99, th->muted, 0);
+	} else {
 		drawVWF(s, "Source: Libretro (No Auth)", x + 10, y + 24, th->accent, 1);
 		drawVWF(s, "thumbnails.libretro.com", x + 10, y + 36, th->muted, 0);
 		pxNotchedRect(s, x + 10, y + 52, w - 20, 18, th->accent);
 		drawVWF(s, "A: Scan New Games & Scrape", x + 24, y + 58, 0xFFFFFF, 1);
 		drawVWF(s, "Saves art to /Roms/*/.media/", x + 10, y + 80, th->ink, 0);
 		drawVWF(s, "Connect Wi-Fi first to scrape", x + 10, y + 94, th->muted, 0);
-	} else if (cfg->tab == 2) {
-		const char* rlbl[3] = { "Wi-Fi Radio", "Scan & Connect", "Wi-Fi ROM Drop" };
-		const char* rval[3] = { cfg->wifi_on ? "ON" : "OFF", "Scan >", "Launch >" };
-		for (int i = 0; i < 3; i++) {
-			int ry = y + 23 + i * 20, sel = (i == cfg->idx);
-			if (sel) pxNotchedRect(s, x + 6, ry - 2, w - 12, 16, th->floor);
-			drawVWF(s, rlbl[i], x + 12, ry + 2, sel ? th->accent : th->ink, sel);
-			int vw = measureVWF(rval[i], 1);
-			pxNotchedRect(s, x + w - vw - 18, ry, vw + 10, 11, (i == 0 && cfg->wifi_on) || sel ? th->accent : 0x282C34);
-			drawVWF(s, rval[i], x + w - vw - 13, ry + 2, 0xFFFFFF, 1);
-		}
-		if (cfg->wifi_connected && cfg->wifi_ssid[0]) {
-			char wline[96];
-			snprintf(wline, sizeof(wline), "Connected: %s", cfg->wifi_ssid);
-			drawVWFClipped(s, wline, x + 12, y + 88, w - 24, th->accent, 1);
-			if (cfg->wifi_ip[0]) {
-				char iline[64];
-				snprintf(iline, sizeof(iline), "IP: %s", cfg->wifi_ip);
-				drawVWFClipped(s, iline, x + 12, y + 101, w - 24, th->ink, 0);
-			}
-		} else if (cfg->status_msg[0]) {
-			drawVWFClipped(s, cfg->status_msg, x + 12, y + 92, w - 24, th->accent, 1);
-		} else {
-			drawVWF(s, "Not connected * Select Scan & Connect", x + 12, y + 92, th->muted, 0);
-		}
-	} else {
-		const char* rlbl[2] = { "Bluetooth Radio", "Scan & Pair Device" };
-		const char* rval[2] = { cfg->bt_on ? "ON" : "OFF", "Scan >" };
-		for (int i = 0; i < 2; i++) {
-			int ry = y + 25 + i * 24, sel = (i == cfg->idx);
-			if (sel) pxNotchedRect(s, x + 6, ry - 2, w - 12, 18, th->floor);
-			drawVWF(s, rlbl[i], x + 12, ry + 3, sel ? th->accent : th->ink, sel);
-			int vw = measureVWF(rval[i], 1);
-			pxNotchedRect(s, x + w - vw - 18, ry + 1, vw + 10, 11, (i == 0 && cfg->bt_on) || sel ? th->accent : 0x282C34);
-			drawVWF(s, rval[i], x + w - vw - 13, ry + 3, 0xFFFFFF, 1);
-		}
-		drawVWF(s, cfg->bt_connected ? "Status: Device Connected" : "Status: Ready for Audio / Pads", x + 12, y + 84, cfg->bt_connected ? th->accent : th->ink, cfg->bt_connected);
-		if (cfg->status_msg[0]) {
-			drawVWFClipped(s, cfg->status_msg, x + 12, y + 99, w - 24, th->accent, 1);
-		} else {
-			drawVWF(s, "Supports BT Audio & Gamepads", x + 12, y + 99, th->muted, 0);
-		}
 	}
 }
 

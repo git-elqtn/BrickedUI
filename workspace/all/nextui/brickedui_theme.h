@@ -60,16 +60,32 @@ typedef struct {
 
 typedef struct {
 	int open;
-	int tab;       // 0=Display, 1=Scrape, 2=Wi-Fi, 3=BT
+	int tab;       // 0=Display, 1=System, 2=Wi-Fi, 3=BT, 4=Scrape
 	int idx;       // cursor row in active tab
-	int sub_mode;  // 0=main hub, 1=wifi scan list, 2=wifi password keyboard, 3=bt scan/paired list
+	int sub_mode;  // 0=main hub, 1=wifi scan list, 2=pixel keyboard, 3=bt scan/paired list
 	float slide;   // 0..1 smooth slide-in
 	int brightness; // 0..10
+	int colortemp;  // 0..40
 	int volume;     // 0..20
+	// System settings (replaces stock Settings.pak)
+	int screen_timeout;  // secs
+	int suspend_timeout; // secs
+	int clock_24h;
+	int ntp_on;
+	int haptics;
+	int mute_leds;
+	int save_format;
+	int state_format;
+	int audio_sink;
+	// Wi-Fi & RetroAchievements
 	int wifi_on;
 	int wifi_connected;
 	char wifi_ssid[64];
 	char wifi_ip[32];
+	int ra_enabled;
+	int ra_hardcore;
+	char ra_user[64];
+	// Bluetooth
 	int bt_on;
 	int bt_connected;
 	// Inline Wi-Fi / BT scanner list
@@ -79,7 +95,8 @@ typedef struct {
 	int  scan_count;
 	int  scan_sel;
 	char status_msg[48];
-	// Inline 240x160 On-Screen Pixel Keyboard (for Wi-Fi passwords)
+	// Inline 240x160 On-Screen Pixel Keyboard (Wi-Fi password & RA login)
+	int  kb_mode; // 0=wifi pass, 1=ra username, 2=ra password
 	char kb_target_ssid[64];
 	int  kb_target_sec;
 	char kb_buf[64];
