@@ -132,6 +132,18 @@ BrickedThemeId BrickedUI_getTheme(void);
 void BrickedUI_cycleTheme(void);
 const char* BrickedUI_getThemeName(BrickedThemeId id);
 
+// Global Persistent Display Settings (shared across Home Settings, In-Game Menu & Hotkeys)
+int  BrickedUI_getDisplayPreset(void);
+void BrickedUI_setDisplayPreset(int preset);
+const char* BrickedUI_getDisplayPresetName(int preset);
+int  BrickedUI_getDisplayScale(void); // 0=Full Width (Aspect 1024x682), 1=Native 4x (960x640), 2=Fullscreen
+void BrickedUI_setDisplayScale(int scale);
+const char* BrickedUI_getDisplayScaleName(int scale);
+int  BrickedUI_getBezelStyle(void);   // 0=Hammer, 1=Gunmetal, 2=Indigo, 3=Spice, 4=Famicom, 5=None
+void BrickedUI_setBezelStyle(int style);
+const char* BrickedUI_getBezelStyleName(int style);
+const char* BrickedUI_getBezelFilename(int style, int is_native);
+
 // Persistent TrimUI Brick Ambient RGB Lights (Global + Per-Zone: 0=Bar, 1=Triggers, 2=FN Keys)
 typedef enum {
 	BRICKED_LED_ZONE_BAR = 0,

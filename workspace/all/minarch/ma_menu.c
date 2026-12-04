@@ -1497,9 +1497,18 @@ void Menu_loop(void) {
 	char** overlayList = config.frontend.options[FE_OPT_OVERLAY].values;
 	while ( overlayList && overlayList[count]) count++;
 	int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-	if ((screen_scaling == SCALE_ASPECT || screen_scaling == SCALE_NATIVE) && overlay >= 0 && overlay < count) {
+	if (is_gba) {
+		if (screen_scaling == SCALE_ASPECT || screen_scaling == SCALE_NATIVE) {
+			const char* fn = BrickedUI_getBezelFilename(BrickedUI_getBezelStyle(), screen_scaling == SCALE_NATIVE);
+			GFX_setOverlay(fn, core.tag);
+			cfg_screeny = (screen_scaling == SCALE_ASPECT) ? 107 : 112;
+		} else {
+			GFX_setOverlay("None", core.tag);
+			cfg_screeny = 64;
+		}
+	} else if ((screen_scaling == SCALE_ASPECT || screen_scaling == SCALE_NATIVE) && overlay >= 0 && overlay < count) {
 		GFX_setOverlay(overlayList[overlay],core.tag);
-		cfg_screeny = is_gba ? ((screen_scaling == SCALE_ASPECT) ? 107 : 112) : 64;
+		cfg_screeny = 64;
 	} else {
 		GFX_setOverlay("None",core.tag);
 		cfg_screeny = 64;

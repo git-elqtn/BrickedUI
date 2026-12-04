@@ -84,6 +84,9 @@ static int zone_led_brt[BRICKED_LED_ZONE_COUNT]  = { 60, 60, 60 };
 static int led_cues_enabled = 1;
 static uint32_t led_cue_rgb = 0;
 static uint32_t led_cue_until_ms = 0;
+static int global_disp_preset = 0; // 0=Authentic GBA, 1=Backlit SP-101, 2=Vivid IPS, 3=Sharp Raw, 4=Soft LCD
+static int global_disp_scale = 0;  // 0=Full Width (Aspect), 1=Native 4x, 2=Fullscreen
+static int global_bezel_style = 0; // 0=Hammer, 1=Gunmetal, 2=Indigo, 3=Spice, 4=Famicom, 5=None
 
 static SDL_Surface* gba_fb = NULL;
 static SDL_Surface* live_hud_surf = NULL;
@@ -624,8 +627,9 @@ static void loadPrefs(void) {
 	if (!f) return;
 	int t = 0, s = 1, lm = 1, lb = 60;
 	int zm0 = -1, zm1 = -1, zm2 = -1, zb0 = -1, zb1 = -1, zb2 = -1, cues = 1;
-	int n = fscanf(f, "%d %d %d %d %d %d %d %d %d %d %d",
-	               &t, &s, &lm, &lb, &zm0, &zm1, &zm2, &zb0, &zb1, &zb2, &cues);
+	int dp = 0, ds = 0, bz = 0;
+	int n = fscanf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d",
+	               &t, &s, &lm, &lb, &zm0, &zm1, &zm2, &zb0, &zb1, &zb2, &cues, &dp, &ds, &bz);
 	if (n >= 1) {
 		if (t >= 0 && t < BRICKED_THEME_COUNT) cur_theme = (BrickedThemeId)t;
 		if (n >= 2) sfx_enabled = s ? 1 : 0;
@@ -645,6 +649,9 @@ static void loadPrefs(void) {
 			}
 		}
 		if (n >= 11) led_cues_enabled = cues ? 1 : 0;
+		if (n >= 12 && dp >= 0 && dp <= 4) global_disp_preset = dp;
+		if (n >= 13 && ds >= 0 && ds <= 2) global_disp_scale = ds;
+		if (n >= 14 && bz >= 0 && bz <= 5) global_bezel_style = bz;
 	}
 	fclose(f);
 }
@@ -652,11 +659,12 @@ static void loadPrefs(void) {
 static void savePrefs(void) {
 	FILE* f = fopen(BRICKED_PREFS_FILE, "w");
 	if (!f) return;
-	fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d\n",
+	fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
 	        (int)cur_theme, sfx_enabled ? 1 : 0, led_mode, led_brightness,
 	        zone_led_mode[0], zone_led_mode[1], zone_led_mode[2],
 	        zone_led_brt[0], zone_led_brt[1], zone_led_brt[2],
-	        led_cues_enabled ? 1 : 0);
+	        led_cues_enabled ? 1 : 0,
+	        global_disp_preset, global_disp_scale, global_bezel_style);
 	fclose(f);
 }
 
@@ -886,6 +894,81 @@ void BrickedUI_cycleTheme(void) {
 }
 const char* BrickedUI_getThemeName(BrickedThemeId id) {
 	return (id >= 0 && id < BRICKED_THEME_COUNT) ? THEMES[id].name : THEMES[0].name;
+}
+
+static void reloadBezelSoon(void) {
+	if (bezel_surf) { SDL_FreeSurface(bezel_surf); bezel_surf = NULL; }
+	bezel_tried = 0;
+	bezel_drawn = 0;
+}
+
+int BrickedUI_getDisplayPreset(void) { return global_disp_preset; }
+void BrickedUI_setDisplayPreset(int preset) {
+	if (preset < 0) preset = 4;
+	if (preset > 4) preset = 0;
+	global_disp_preset = preset;
+	savePrefs();
+}
+const char* BrickedUI_getDisplayPresetName(int preset) {
+	switch (preset) {
+		case 0: return "Authentic GBA";
+		case 1: return "Backlit SP-101";
+		case 2: return "Vivid IPS";
+		case 3: return "Sharp Raw";
+		case 4: return "Soft LCD";
+		default: return "Authentic GBA";
+	}
+}
+
+int BrickedUI_getDisplayScale(void) { return global_disp_scale; }
+void BrickedUI_setDisplayScale(int scale) {
+	if (scale < 0) scale = 2;
+	if (scale > 2) scale = 0;
+	global_disp_scale = scale;
+	reloadBezelSoon();
+	savePrefs();
+}
+const char* BrickedUI_getDisplayScaleName(int scale) {
+	switch (scale) {
+		case 0: return "Full Width";
+		case 1: return "Native 4x";
+		case 2: return "Fullscreen";
+		default: return "Full Width";
+	}
+}
+
+int BrickedUI_getBezelStyle(void) { return global_bezel_style; }
+void BrickedUI_setBezelStyle(int style) {
+	if (style < 0) style = 5;
+	if (style > 5) style = 0;
+	global_bezel_style = style;
+	reloadBezelSoon();
+	savePrefs();
+}
+const char* BrickedUI_getBezelStyleName(int style) {
+	switch (style) {
+		case 0: return "Hammer";
+		case 1: return "Gunmetal";
+		case 2: return "Indigo";
+		case 3: return "Spice";
+		case 4: return "Famicom";
+		case 5: return "None";
+		default: return "Hammer";
+	}
+}
+const char* BrickedUI_getBezelFilename(int style, int is_native) {
+	static const char* full_files[6] = {
+		"brickedui_gba_hammer.png", "brickedui_gba_gunmetal.png",
+		"brickedui_gba_indigo.png", "brickedui_gba_spice.png",
+		"brickedui_gba_famicom.png", "None"
+	};
+	static const char* nat_files[6] = {
+		"brickedui_gba_hammer_native.png", "brickedui_gba_gunmetal_native.png",
+		"brickedui_gba_indigo_native.png", "brickedui_gba_spice_native.png",
+		"brickedui_gba_famicom_native.png", "None"
+	};
+	if (style < 0 || style > 5) style = 0;
+	return is_native ? nat_files[style] : full_files[style];
 }
 
 BrickedStatusTag BrickedUI_getStatusTag(const char* rom_path) {
@@ -1739,7 +1822,8 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 		snprintf(zb0, sizeof(zb0), "< %d%% >", zone_led_brt[0]);
 		snprintf(zb1, sizeof(zb1), "< %d%% >", zone_led_brt[1]);
 		snprintf(zb2, sizeof(zb2), "< %d%% >", zone_led_brt[2]);
-		const char* labels[14] = {
+		const char* labels[17] = {
+			"Screen Size", "Bezel Style", "LCD Filter",
 			"Shell Theme", "UI Sound SFX", "Home Layout", "Art Style",
 			"Brightness", "Color Temp", "Volume",
 			"Top Bar LED", "Top Bar Brt",
@@ -1747,7 +1831,10 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 			"FN Keys LED", "FN Keys Brt",
 			"LED Status Cues"
 		};
-		const char* vals[14] = {
+		const char* vals[17] = {
+			BrickedUI_getDisplayScaleName(global_disp_scale),
+			BrickedUI_getBezelStyleName(global_bezel_style),
+			BrickedUI_getDisplayPresetName(global_disp_preset),
 			THEMES[cur_theme].name,
 			sfx_enabled ? "ON" : "OFF",
 			view_mode == BRICKED_VIEW_SHELF ? "Shelf" : "List",
@@ -1763,7 +1850,7 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 			zb2,
 			led_cues_enabled ? "ON" : "OFF"
 		};
-		drawSettingsRows240(s, x, y, w, labels, vals, 14, cfg->idx, &cfg->sel_anim, th);
+		drawSettingsRows240(s, x, y, w, labels, vals, 17, cfg->idx, &cfg->sel_anim, th);
 	} else if (cfg->tab == 1) {
 		char st_b[12], sl_b[12];
 		const char* fmt_names[3] = { "NextUI", "RetroArch", "Legacy" };
@@ -1832,19 +1919,23 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 static void present240x160(SDL_Surface* target) {
 	if (!target || !gba_fb) return;
 
-	// Draw pure #000000 black bezel + silk-screened GBA logo ONCE per target surface
+	// Draw pure #000000 black bezel + matching Full-Width or Native GBA logo ONCE per target surface
+	int is_native = (global_disp_scale == 1);
 	if (!bezel_drawn || bezel_last_target != target) {
 		SDL_FillRect(target, NULL, rgb24(target, 0x000000));
 		if (!bezel_tried) {
 			bezel_tried = 1;
-			char bz_path[512];
-			snprintf(bz_path, sizeof(bz_path), "%s/Overlays/GBA/brickedui_gba_hammer.png", SDCARD_PATH);
-			if (exists(bz_path)) {
-				SDL_Surface* raw = IMG_Load(bz_path);
-				if (raw) {
-					bezel_surf = SDL_ConvertSurfaceFormat(raw, target->format->format, 0);
-					SDL_FreeSurface(raw);
-					if (bezel_surf) SDL_SetSurfaceBlendMode(bezel_surf, SDL_BLENDMODE_BLEND);
+			const char* fn = BrickedUI_getBezelFilename(global_bezel_style, is_native);
+			if (fn && strcmp(fn, "None") != 0) {
+				char bz_path[512];
+				snprintf(bz_path, sizeof(bz_path), "%s/Overlays/GBA/%s", SDCARD_PATH, fn);
+				if (exists(bz_path)) {
+					SDL_Surface* raw = IMG_Load(bz_path);
+					if (raw) {
+						bezel_surf = SDL_ConvertSurfaceFormat(raw, target->format->format, 0);
+						SDL_FreeSurface(raw);
+						if (bezel_surf) SDL_SetSurfaceBlendMode(bezel_surf, SDL_BLENDMODE_BLEND);
+					}
 				}
 			}
 		}
@@ -1855,8 +1946,40 @@ static void present240x160(SDL_Surface* target) {
 		bezel_last_target = target;
 	}
 
-	// Fast full-width top-aligned (1024x682, y=0..681) AGB-001 LCD blit above 86px GBA logo chin
 	if (target->w == 1024 && target->h == 768 && target->format->BytesPerPixel == 4 && gba_fb->format->BytesPerPixel == 4) {
+		const uint32_t* src_px = (const uint32_t*)gba_fb->pixels;
+		int src_pitch = gba_fb->pitch / 4;
+		uint32_t* dst_px = (uint32_t*)target->pixels;
+		int dst_pitch = target->pitch / 4;
+
+		if (is_native) {
+			// Native 4x integer (960x640 at x=32, y=16..655) matching _native bezel
+			for (int sy = 0; sy < 160; sy++) {
+				const uint32_t* srow = src_px + sy * src_pitch;
+				int dy0 = 16 + sy * 4;
+				uint32_t* d0 = dst_px + (dy0 + 0) * dst_pitch + 32;
+				uint32_t* d1 = dst_px + (dy0 + 1) * dst_pitch + 32;
+				uint32_t* d2 = dst_px + (dy0 + 2) * dst_pitch + 32;
+				uint32_t* d3 = dst_px + (dy0 + 3) * dst_pitch + 32;
+				for (int sx = 0; sx < 240; sx++) {
+					uint32_t p = srow[sx];
+					uint32_t r0 = (p >> 16) & 0xFF;
+					uint32_t g0 = (((p >> 8) & 0xFF) * 252) >> 8;
+					uint32_t b0 = ((p & 0xFF) * 244) >> 8;
+					uint32_t c_main = 0xFF000000u | (r0 << 16) | (g0 << 8) | b0;
+					uint32_t c_gap  = 0xFF000000u | (((r0 * 220) >> 8) << 16) | (((g0 * 220) >> 8) << 8) | ((b0 * 218) >> 8);
+					uint32_t c_gap2 = 0xFF000000u | (((r0 * 196) >> 8) << 16) | (((g0 * 196) >> 8) << 8) | ((b0 * 194) >> 8);
+					int dx = sx * 4;
+					d0[dx] = c_main; d0[dx + 1] = c_main; d0[dx + 2] = c_main; d0[dx + 3] = c_gap;
+					d1[dx] = c_main; d1[dx + 1] = c_main; d1[dx + 2] = c_main; d1[dx + 3] = c_gap;
+					d2[dx] = c_main; d2[dx + 1] = c_main; d2[dx + 2] = c_main; d2[dx + 3] = c_gap;
+					d3[dx] = c_gap;  d3[dx + 1] = c_gap;  d3[dx + 2] = c_gap;  d3[dx + 3] = c_gap2;
+				}
+			}
+			return;
+		}
+
+		// Full-width top-aligned (1024x682, y=0..681) matching full-width GBA logo chin
 		static int lut_ready = 0;
 		static uint16_t x_src[1024];
 		static uint8_t  x_gap[1024];
@@ -1877,11 +2000,6 @@ static void present240x160(SDL_Surface* target) {
 			}
 			lut_ready = 1;
 		}
-		const uint32_t* src_px = (const uint32_t*)gba_fb->pixels;
-		int src_pitch = gba_fb->pitch / 4;
-		uint32_t* dst_px = (uint32_t*)target->pixels;
-		int dst_pitch = target->pitch / 4;
-
 		for (int dy = 0; dy < 682; dy++) {
 			const uint32_t* srow = src_px + y_src[dy] * src_pitch;
 			uint32_t* drow = dst_px + dy * dst_pitch;

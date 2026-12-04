@@ -7,6 +7,7 @@
 #include "ma_internal.h"
 #include "ma_options.h"
 #include "ma_config.h"
+#include "../nextui/brickedui_theme.h"
 
 static ButtonMapping button_label_mapping[] = { // used to lookup the retro_id and local btn_id from button name
 	{"NONE",	-1,								BTN_ID_NONE},
@@ -72,17 +73,27 @@ void Config_syncFrontend(char* key, int value) {
 	int i = -1;
 	if (exactMatch(key,config.frontend.options[FE_OPT_SCALING].key)) {
 		screen_scaling 	= value;
-		// BrickedUI: Show bottom-logo chin overlay in Aspect (full-width top-aligned 1024x682) & Native
+		// BrickedUI: Auto-pick matching Full-Width or Native 4x GBA bezel from global persistent prefs
 		{
-			char** overlayList = config.frontend.options[FE_OPT_OVERLAY].values;
-			int count = 0;
-			while (overlayList && overlayList[count]) count++;
 			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-			if ((screen_scaling == SCALE_ASPECT || screen_scaling == SCALE_NATIVE) && overlay >= 0 && overlay < count) {
-				GFX_setOverlay(overlayList[overlay], core.tag);
-				cfg_screeny = is_gba ? ((screen_scaling == SCALE_ASPECT) ? 107 : 112) : 64;
+			if (is_gba) {
+				if (screen_scaling == SCALE_ASPECT || screen_scaling == SCALE_NATIVE) {
+					const char* fn = BrickedUI_getBezelFilename(BrickedUI_getBezelStyle(), screen_scaling == SCALE_NATIVE);
+					GFX_setOverlay(fn, core.tag);
+					cfg_screeny = (screen_scaling == SCALE_ASPECT) ? 107 : 112;
+				} else {
+					GFX_setOverlay("None", core.tag);
+					cfg_screeny = 64;
+				}
 			} else {
-				GFX_setOverlay("None", core.tag);
+				char** overlayList = config.frontend.options[FE_OPT_OVERLAY].values;
+				int count = 0;
+				while (overlayList && overlayList[count]) count++;
+				if ((screen_scaling == SCALE_ASPECT || screen_scaling == SCALE_NATIVE) && overlay >= 0 && overlay < count) {
+					GFX_setOverlay(overlayList[overlay], core.tag);
+				} else {
+					GFX_setOverlay("None", core.tag);
+				}
 				cfg_screeny = 64;
 			}
 			GFX_setOffsetY(cfg_screeny);

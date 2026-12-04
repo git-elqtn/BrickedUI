@@ -1,10 +1,10 @@
 /*
  * BrickedUI — Vivid / Saturated Modern IPS Shader
- * Punchy saturation & contrast with shimmerless sharp pixels and subtle IPS micro-grid.
+ * Punchy saturation & contrast with shimmerless sharp pixels and clean IPS micro-grid.
  */
 
-#pragma parameter VIVID_GRID_RATIO "IPS Gridline Thickness" 0.20 0.00 0.40 0.01
-#pragma parameter VIVID_GRID_OPACITY "IPS Gridline Opacity" 0.16 0.00 0.60 0.02
+#pragma parameter VIVID_GRID_RATIO "IPS Gridline Thickness" 0.22 0.00 0.45 0.01
+#pragma parameter VIVID_GRID_OPACITY "IPS Gridline Opacity" 0.30 0.00 0.80 0.02
 
 #if defined(VERTEX)
 
@@ -64,8 +64,8 @@ uniform COMPAT_PRECISION vec2 TextureSize;
 uniform COMPAT_PRECISION float VIVID_GRID_RATIO;
 uniform COMPAT_PRECISION float VIVID_GRID_OPACITY;
 #else
-#define VIVID_GRID_RATIO 0.20
-#define VIVID_GRID_OPACITY 0.16
+#define VIVID_GRID_RATIO 0.22
+#define VIVID_GRID_OPACITY 0.30
 #endif
 
 COMPAT_VARYING vec2 pixel;

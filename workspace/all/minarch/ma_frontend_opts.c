@@ -114,51 +114,24 @@ static int findShaderIdxByName(const char* filename) {
 }
 
 void BrickedDisplay_saveGamePrefs(void) {
-	if (!game.path[0]) return;
-	typedef struct { char path[256]; int preset, scale, ov; } DispRec;
-	DispRec recs[256];
-	int count = 0, found = 0;
-	FILE* f = fopen(BRICKED_DISPLAY_PREFS_FILE, "r");
-	if (f) {
-		char line[320];
-		while (fgets(line, sizeof(line), f) && count < 256) {
-			trimTrailingNewlines(line);
-			char* t1 = strchr(line, '\t');
-			if (!t1) continue;
-			*t1 = '\0';
-			int p = 0, sc = 0, ov = 0;
-			if (sscanf(t1 + 1, "%d %d %d", &p, &sc, &ov) == 3) {
-				strncpy(recs[count].path, line, sizeof(recs[0].path) - 1);
-				recs[count].path[sizeof(recs[0].path) - 1] = '\0';
-				if (strcmp(recs[count].path, game.path) == 0) {
-					recs[count].preset = bricked_display_preset;
-					recs[count].scale = screen_scaling;
-					recs[count].ov = overlay;
-					found = 1;
-				} else {
-					recs[count].preset = p;
-					recs[count].scale = sc;
-					recs[count].ov = ov;
-				}
-				count++;
-			}
-		}
-		fclose(f);
+	// Persist globally across ALL games & Home Settings!
+	BrickedUI_setDisplayPreset(bricked_display_preset);
+	int gs = (screen_scaling == SCALE_NATIVE) ? 1 : ((screen_scaling == SCALE_FULLSCREEN) ? 2 : 0);
+	BrickedUI_setDisplayScale(gs);
+}
+
+static void brickedApplyActiveBezel(void) {
+	int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
+	if (!is_gba) return;
+	if (screen_scaling == SCALE_ASPECT || screen_scaling == SCALE_NATIVE) {
+		const char* fn = BrickedUI_getBezelFilename(BrickedUI_getBezelStyle(), screen_scaling == SCALE_NATIVE);
+		GFX_setOverlay(fn, core.tag);
+		cfg_screeny = (screen_scaling == SCALE_ASPECT) ? 107 : 112;
+	} else {
+		GFX_setOverlay("None", core.tag);
+		cfg_screeny = 64;
 	}
-	if (!found && count < 256) {
-		strncpy(recs[count].path, game.path, sizeof(recs[0].path) - 1);
-		recs[count].path[sizeof(recs[0].path) - 1] = '\0';
-		recs[count].preset = bricked_display_preset;
-		recs[count].scale = screen_scaling;
-		recs[count].ov = overlay;
-		count++;
-	}
-	f = fopen(BRICKED_DISPLAY_PREFS_FILE, "w");
-	if (!f) return;
-	for (int i = 0; i < count; i++) {
-		fprintf(f, "%s\t%d %d %d\n", recs[i].path, recs[i].preset, recs[i].scale, recs[i].ov);
-	}
-	fclose(f);
+	GFX_setOffsetY(cfg_screeny);
 }
 
 void BrickedDisplay_applyPreset(int preset, int save_pref) {
@@ -179,7 +152,7 @@ void BrickedDisplay_applyPreset(int preset, int save_pref) {
 			Config_syncShaders(config.shaders.options[SH_SHADER1_FILTER].key, 1); // LINEAR for sharp-shimmerless area integration
 			Config_syncShaders(config.shaders.options[SH_SRCTYPE1].key, 0);       // source
 			Config_syncShaders(config.shaders.options[SH_SCALETYPE1].key, 0);     // source
-			Config_syncShaders(config.shaders.options[SH_UPSCALE1].key, 8);       // screen (1024x682 native)
+			Config_syncShaders(config.shaders.options[SH_UPSCALE1].key, 8);       // screen (native viewport)
 			Config_syncFrontend(config.frontend.options[FE_OPT_EFFECT].key, EFFECT_NONE);
 			Config_syncFrontend(config.frontend.options[FE_OPT_SHARPNESS].key, 0); // NEAREST 1:1 blit
 			applyShaderSettings();
@@ -203,28 +176,11 @@ void BrickedDisplay_applyPreset(int preset, int save_pref) {
 
 void BrickedDisplay_loadGamePrefs(void) {
 	BrickedDisplay_loadFFSpeed();
-	if (!game.path[0]) return;
-	FILE* f = fopen(BRICKED_DISPLAY_PREFS_FILE, "r");
-	if (!f) return;
-	char line[320];
-	while (fgets(line, sizeof(line), f)) {
-		trimTrailingNewlines(line);
-		char* t1 = strchr(line, '\t');
-		if (!t1) continue;
-		*t1 = '\0';
-		if (strcmp(line, game.path) == 0) {
-			int p = 0, sc = 0, ov = 0;
-			if (sscanf(t1 + 1, "%d %d %d", &p, &sc, &ov) == 3) {
-				if (sc >= 0 && sc < config.frontend.options[FE_OPT_SCALING].count)
-					Config_syncFrontend(config.frontend.options[FE_OPT_SCALING].key, sc);
-				if (ov >= 0 && ov < config.frontend.options[FE_OPT_OVERLAY].count)
-					Config_syncFrontend(config.frontend.options[FE_OPT_OVERLAY].key, ov);
-				BrickedDisplay_applyPreset(p, 0);
-			}
-			break;
-		}
-	}
-	fclose(f);
+	int gs = BrickedUI_getDisplayScale();
+	int target_sc = (gs == 1) ? SCALE_NATIVE : ((gs == 2) ? SCALE_FULLSCREEN : SCALE_ASPECT);
+	Config_syncFrontend(config.frontend.options[FE_OPT_SCALING].key, target_sc);
+	brickedApplyActiveBezel();
+	BrickedDisplay_applyPreset(BrickedUI_getDisplayPreset(), 0);
 }
 
 void BrickedDisplay_cyclePreset(void) {
@@ -240,26 +196,46 @@ void BrickedDisplay_cycleScaling(void) {
 	for (int k = 0; k < 3; k++) if (scale_cycle[k] == screen_scaling) { ci = k; break; }
 	int next_sc = scale_cycle[(ci + 1) % 3];
 	Config_syncFrontend(config.frontend.options[FE_OPT_SCALING].key, next_sc);
+	brickedApplyActiveBezel();
 	BrickedDisplay_saveGamePrefs();
-	const char* sn = (next_sc == SCALE_ASPECT) ? "Aspect (Full Width)" : ((next_sc == SCALE_NATIVE) ? "Native 4x" : "Fullscreen");
+	const char* sn = (next_sc == SCALE_ASPECT) ? "Full Width" : ((next_sc == SCALE_NATIVE) ? "Native 4x" : "Fullscreen");
 	char msg[48];
 	snprintf(msg, sizeof(msg), "Scale: %s", sn);
 	BrickedUI_showToast(msg, 0x4A90E2);
 }
 
 // ---------------------------------------------------------------------------
-// Revamped Intuitive In-Game Display Menu (replaces manual Frontend + Shaders)
+// Revamped Intuitive In-Game Display Menu (globally persistent with Home Settings!)
 // ---------------------------------------------------------------------------
+static char* bricked_scale_labels[] = {
+	"Full Width",
+	"Native 4x",
+	"Fullscreen",
+	NULL
+};
+static char* bricked_bezel_labels[] = {
+	"Hammer",
+	"Gunmetal",
+	"Indigo",
+	"Spice",
+	"Famicom",
+	"None",
+	NULL
+};
+
 static int OptionDisplay_optionChanged(MenuList* list, int i) {
 	MenuItem* item = &list->items[i];
 	if (i == 0) {
 		BrickedDisplay_applyPreset(item->value, 1);
 	} else if (i == 1) {
-		Config_syncFrontend(config.frontend.options[FE_OPT_SCALING].key, item->value);
-		BrickedDisplay_saveGamePrefs();
+		BrickedUI_setDisplayScale(item->value);
+		int sc = (item->value == 1) ? SCALE_NATIVE : ((item->value == 2) ? SCALE_FULLSCREEN : SCALE_ASPECT);
+		Config_syncFrontend(config.frontend.options[FE_OPT_SCALING].key, sc);
+		brickedApplyActiveBezel();
 	} else if (i == 2) {
-		Config_syncFrontend(config.frontend.options[FE_OPT_OVERLAY].key, item->value);
-		BrickedDisplay_saveGamePrefs();
+		BrickedUI_setBezelStyle(item->value);
+		brickedApplyActiveBezel();
+		renderer.dst_p = 0;
 	} else if (i == 3) {
 		BrickedDisplay_saveFFSpeed(item->value);
 	} else if (i == 4) {
@@ -283,20 +259,20 @@ int OptionDisplay_openMenu(MenuList* list, int i) {
 	static MenuItem items[8];
 	memset(items, 0, sizeof(items));
 
-	items[0].name = "Screen Look";
-	items[0].desc = "Pick an instant LCD look (saved per-game)";
+	items[0].name = "LCD Filter";
+	items[0].desc = "Persistent LCD look across all games";
 	items[0].value = bricked_display_preset;
 	items[0].values = bricked_preset_labels;
 
 	items[1].name = "Screen Size";
-	items[1].desc = "Aspect fills full width with GBA chin logo";
-	items[1].value = screen_scaling;
-	items[1].values = config.frontend.options[FE_OPT_SCALING].labels;
+	items[1].desc = "Full Width & Native 4x both have GBA bezels";
+	items[1].value = BrickedUI_getDisplayScale();
+	items[1].values = bricked_scale_labels;
 
 	items[2].name = "Bezel Style";
-	items[2].desc = "Bottom GBA logo chin shown in Aspect & Native";
-	items[2].value = overlay;
-	items[2].values = config.frontend.options[FE_OPT_OVERLAY].labels;
+	items[2].desc = "Persistent GBA bezel (auto-fits Full & Native)";
+	items[2].value = BrickedUI_getBezelStyle();
+	items[2].values = bricked_bezel_labels;
 
 	items[3].name = "Max FF Speed";
 	items[3].desc = "Persistent fast-forward speed cap";

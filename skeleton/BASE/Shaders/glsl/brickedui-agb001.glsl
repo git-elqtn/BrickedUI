@@ -1,16 +1,15 @@
 /*
- * BrickedUI — Realistic GBA LCD Shader (Shimmerless Area-Integrated Grid + Pokefan531 Color)
- * Calibrated for TrimUI Brick / TrimUI Brick Hammer (1024x682 full-width Aspect & 960x640 Native)
+ * BrickedUI — Realistic GBA LCD Shader (Crisp Dark Pixel Grid + Authentic AGB-001 Color)
+ * Calibrated for TrimUI Brick / TrimUI Brick Hammer (1024x682 Full-Width Aspect & 960x640 Native)
  *
- * Uses area-integrated sharp-shimmerless sampling + sRGB-space LCD gridlines so every GBA
- * pixel and inter-pixel gridline stays razor-sharp and uniform even at non-integer 4.27x scale.
+ * Combines area-integrated sharp-shimmerless pixel sampling with a high-contrast dark LCD
+ * pixel matrix (matching the crispness of Soft LCD's grid) and accurate GBA color correction.
  */
 
-#pragma parameter AGB_GAMMA "GBA Native Gamma" 2.55 2.00 3.40 0.05
+#pragma parameter AGB_GAMMA "GBA Native Gamma" 2.35 1.80 3.00 0.05
 #pragma parameter AGB_GRID_RATIO "LCD Gridline Thickness" 0.25 0.00 0.50 0.01
-#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.44 0.00 0.85 0.02
-#pragma parameter AGB_COLOR "GBA Color Correction" 0.85 0.00 1.00 0.05
-#pragma parameter AGB_LIFT "LCD Black Floor Lift" 0.22 0.00 1.00 0.05
+#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.78 0.00 1.00 0.02
+#pragma parameter AGB_COLOR "GBA Color Correction" 0.80 0.00 1.00 0.05
 
 #if defined(VERTEX)
 
@@ -71,20 +70,18 @@ uniform COMPAT_PRECISION float AGB_GAMMA;
 uniform COMPAT_PRECISION float AGB_GRID_RATIO;
 uniform COMPAT_PRECISION float AGB_GRID_OPACITY;
 uniform COMPAT_PRECISION float AGB_COLOR;
-uniform COMPAT_PRECISION float AGB_LIFT;
 #else
-#define AGB_GAMMA 2.55
+#define AGB_GAMMA 2.35
 #define AGB_GRID_RATIO 0.25
-#define AGB_GRID_OPACITY 0.44
-#define AGB_COLOR 0.85
-#define AGB_LIFT 0.22
+#define AGB_GRID_OPACITY 0.78
+#define AGB_COLOR 0.80
 #endif
 
 COMPAT_VARYING vec2 pixel;
 COMPAT_VARYING vec2 invscale;
 
 void main() {
-    // Area-integrated sharp-shimmerless coordinates + uniform LCD gridlines
+    // Area-integrated sharp-shimmerless coordinates + crisp dark LCD pixel grid
     vec2 pixel_tl = invscale * floor(pixel);
     vec2 pixel_br = invscale * ceil(pixel);
     vec2 texel_tl = floor(pixel_tl);
@@ -113,10 +110,8 @@ void main() {
     vec2 mod_texel = texel_br - vec2(0.5, 0.5) + interp_ratio;
     vec3 curr = COMPAT_TEXTURE(Texture, mod_texel / TextureSize).rgb;
 
-    // Linearize using authentic GBA electro-optical gamma
+    // Authentic GBA color correction with clean blacks (zero milky haze)
     vec3 lin = pow(max(curr, vec3(0.0)), vec3(AGB_GAMMA));
-
-    // Pokefan531 hardware-measured AGB-001 primaries (GLSL column-major)
     mat3 agb_mat = mat3(
          0.845, 0.090, 0.160,
          0.170, 0.680, 0.085,
@@ -125,13 +120,9 @@ void main() {
     vec3 gba_lin = clamp(agb_mat * lin, 0.0, 1.0);
     lin = mix(lin, gba_lin, AGB_COLOR);
 
-    // Subtle reflective LCD black floor + clean warm-neutral white point
-    vec3 black_floor = vec3(0.010, 0.011, 0.012) * AGB_LIFT;
-    vec3 white_ceiling = mix(vec3(1.0), vec3(0.960, 0.965, 0.950), AGB_LIFT);
-    lin = mix(black_floor, white_ceiling, lin);
-
-    // Re-encode to sRGB, then apply crisp perceived LCD grid matrix
     vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
+    // Gentle brightness compensation for dark pixel gridlines so image stays vivid
+    srgb = clamp(srgb * 1.12, 0.0, 1.0);
     FragColor = vec4(srgb * grid_factor, 1.0);
 }
 #endif

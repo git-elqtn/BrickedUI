@@ -3605,7 +3605,7 @@ int main (int argc, char *argv[]) {
 					}
 				}
 				else {
-					int tab_rows[5] = { 14, 10, 6, 3, bricked_cfg.tool_count > 0 ? bricked_cfg.tool_count : 1 };
+					int tab_rows[5] = { 17, 10, 6, 3, bricked_cfg.tool_count > 0 ? bricked_cfg.tool_count : 1 };
 					int max_rows = (bricked_cfg.tab >= 0 && bricked_cfg.tab < 5) ? tab_rows[bricked_cfg.tab] : 1;
 					if (PAD_justPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
 						bricked_cfg.tab = (bricked_cfg.tab + 4) % 5;
@@ -3645,41 +3645,44 @@ int main (int argc, char *argv[]) {
 						int is_l = PAD_justRepeated(BTN_LEFT);
 						int is_r = PAD_justRepeated(BTN_RIGHT);
 						if (bricked_cfg.tab == 0) {
-							if (bricked_cfg.idx == 0) { BrickedUI_cycleTheme(); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
-							else if (bricked_cfg.idx == 1) { BrickedUI_setSfxEnabled(!BrickedUI_getSfxEnabled()); if (BrickedUI_getSfxEnabled()) BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
-							else if (bricked_cfg.idx == 2) { bricked_view_mode = (bricked_view_mode == BRICKED_VIEW_SHELF) ? BRICKED_VIEW_LIST : BRICKED_VIEW_SHELF; BrickedUI_onViewSwitch(top->selected); }
-							else if (bricked_cfg.idx == 3) { bricked_cart_mode = !bricked_cart_mode; BrickedUI_playSFX(BRICKED_SFX_FLIP); }
-							else if (bricked_cfg.idx == 4) {
+							if (bricked_cfg.idx == 0) { BrickedUI_setDisplayScale(BrickedUI_getDisplayScale() + (is_l ? -1 : 1)); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 1) { BrickedUI_setBezelStyle(BrickedUI_getBezelStyle() + (is_l ? -1 : 1)); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 2) { BrickedUI_setDisplayPreset(BrickedUI_getDisplayPreset() + (is_l ? -1 : 1)); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 3) { BrickedUI_cycleTheme(); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 4) { BrickedUI_setSfxEnabled(!BrickedUI_getSfxEnabled()); if (BrickedUI_getSfxEnabled()) BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 5) { bricked_view_mode = (bricked_view_mode == BRICKED_VIEW_SHELF) ? BRICKED_VIEW_LIST : BRICKED_VIEW_SHELF; BrickedUI_onViewSwitch(top->selected); }
+							else if (bricked_cfg.idx == 6) { bricked_cart_mode = !bricked_cart_mode; BrickedUI_playSFX(BRICKED_SFX_FLIP); }
+							else if (bricked_cfg.idx == 7) {
 								int nb = GetBrightness() + (is_l ? -1 : 1);
 								if (nb < 0) nb = 0; if (nb > 10) nb = 10;
 								SetBrightness(nb); bricked_cfg.brightness = nb;
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
-							else if (bricked_cfg.idx == 5) {
+							else if (bricked_cfg.idx == 8) {
 								int nc = GetColortemp() + (is_l ? -1 : 1);
 								if (nc < 0) nc = 0; if (nc > 40) nc = 40;
 								SetColortemp(nc); bricked_cfg.colortemp = nc;
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
-							else if (bricked_cfg.idx == 6) {
+							else if (bricked_cfg.idx == 9) {
 								int nv = GetVolume() + (is_l ? -1 : 1);
 								if (nv < 0) nv = 0; if (nv > 20) nv = 20;
 								SetVolume(nv); bricked_cfg.volume = nv;
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
-							else if (bricked_cfg.idx == 7 || bricked_cfg.idx == 9 || bricked_cfg.idx == 11) {
-								int z = (bricked_cfg.idx - 7) / 2;
+							else if (bricked_cfg.idx == 10 || bricked_cfg.idx == 12 || bricked_cfg.idx == 14) {
+								int z = (bricked_cfg.idx - 10) / 2;
 								BrickedUI_setZoneLedMode(z, BrickedUI_getZoneLedMode(z) + (is_l ? -1 : 1));
 								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 							}
-							else if (bricked_cfg.idx == 8 || bricked_cfg.idx == 10 || bricked_cfg.idx == 12) {
-								int z = (bricked_cfg.idx - 8) / 2;
+							else if (bricked_cfg.idx == 11 || bricked_cfg.idx == 13 || bricked_cfg.idx == 15) {
+								int z = (bricked_cfg.idx - 11) / 2;
 								int lb = BrickedUI_getZoneLedBrightness(z) + (is_l ? -20 : 20);
 								if (lb < 20) lb = 20; if (lb > 100) lb = 100;
 								BrickedUI_setZoneLedBrightness(z, lb);
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
-							else if (bricked_cfg.idx == 13) {
+							else if (bricked_cfg.idx == 16) {
 								BrickedUI_setLedCuesEnabled(!BrickedUI_getLedCuesEnabled());
 								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 							}
