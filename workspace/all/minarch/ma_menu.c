@@ -1726,9 +1726,11 @@ void Menu_loop(void) {
 				break;
 				case ITEM_SHRINK: {
 					// BrickedUI: Save current slot + screenshot and pin live dock on Home
+					extern int bricked_shrink_exit;
 					newScreenshot = 0;
 					Menu_saveState();
 					putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
+					bricked_shrink_exit = 1;
 					status = STATUS_QUIT;
 					show_menu = 0;
 					quit = 1;
@@ -1745,7 +1747,7 @@ void Menu_loop(void) {
 		}
 
 		if (pause_slide < 1.0f) {
-			pause_slide += 0.09f;
+			pause_slide += 0.25f;
 			if (pause_slide > 1.0f) pause_slide = 1.0f;
 			dirty = 1;
 		}

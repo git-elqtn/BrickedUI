@@ -185,17 +185,22 @@ touch "$EXEC_PATH"  && sync
 while [ -f $EXEC_PATH ]; do
 	nextui.elf &> $LOGS_PATH/nextui.txt
 	# default launched paks to performance, they can change it themselves after launch if they want
-	sh "$SYSTEM_PATH/bin/governor.sh" "performance"
+	sh "$SYSTEM_PATH/bin/governor.sh" "performance" &
 	
 	if [ -f $NEXT_PATH ]; then
 		CMD=`cat $NEXT_PATH`
-		parse_hook_cmd "$CMD"
-		"$SYSTEM_PATH/bin/run_hooks.sh" pre-launch.d
+		if [ -n "$(ls "$HOOKS_PATH/pre-launch.d"/*.sh 2>/dev/null)" ]; then
+			parse_hook_cmd "$CMD"
+			"$SYSTEM_PATH/bin/run_hooks.sh" pre-launch.d
+		fi
 		eval $CMD
-		"$SYSTEM_PATH/bin/run_hooks.sh" post-launch.d
+		if [ -n "$(ls "$HOOKS_PATH/post-launch.d"/*.sh 2>/dev/null)" ]; then
+			parse_hook_cmd "$CMD"
+			"$SYSTEM_PATH/bin/run_hooks.sh" post-launch.d
+		fi
 		rm -f $NEXT_PATH
 		# reset to performance when exiting, UI will reset to auto if needed
-		sh "$SYSTEM_PATH/bin/governor.sh" "performance"
+		sh "$SYSTEM_PATH/bin/governor.sh" "performance" &
 	fi
 
 	if [ -f "/tmp/poweroff" ]; then

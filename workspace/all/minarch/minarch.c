@@ -326,25 +326,26 @@ int main(int argc , char* argv[]) {
 
 		hdmimon();
 	}
-	int cw, ch;
-	unsigned char* pixels = GFX_GL_screenCapture(&cw, &ch);
-	
-	renderer.dst = pixels;
-	SDL_Surface* rawSurface = SDL_CreateRGBSurfaceWithFormatFrom(
-		pixels, cw, ch, 32, cw * 4, SDL_PIXELFORMAT_ABGR8888
-	);
-	SDL_Surface* converted = SDL_ConvertSurfaceFormat(rawSurface, screen->format->format, 0);
-	SDL_FreeSurface(rawSurface);
-	free(pixels);
-	if (bricked_shrink_exit && converted) {
-		SND_overrideMute(1);
-		BrickedUI_init();
-		BrickedUI_playShrinkAnim(screen, converted, BRICKED_VIEW_LIST, 0);
-		BrickedUI_quit();
-	} else {
-		GFX_animateSurfaceOpacity(converted, 0, 0, cw, ch, 255, 0, CFG_getMenuTransitions() ? 200 : 20, 1);
+	if (bricked_shrink_exit) {
+		int cw, ch;
+		unsigned char* pixels = GFX_GL_screenCapture(&cw, &ch);
+		if (pixels) {
+			renderer.dst = pixels;
+			SDL_Surface* rawSurface = SDL_CreateRGBSurfaceWithFormatFrom(
+				pixels, cw, ch, 32, cw * 4, SDL_PIXELFORMAT_ABGR8888
+			);
+			SDL_Surface* converted = SDL_ConvertSurfaceFormat(rawSurface, screen->format->format, 0);
+			SDL_FreeSurface(rawSurface);
+			free(pixels);
+			if (converted) {
+				SND_overrideMute(1);
+				BrickedUI_init();
+				BrickedUI_playShrinkAnim(screen, converted, BRICKED_VIEW_LIST, 0);
+				BrickedUI_quit();
+				SDL_FreeSurface(converted);
+			}
+		}
 	}
-	SDL_FreeSurface(converted);
 	
 	Video_cleanup();
 

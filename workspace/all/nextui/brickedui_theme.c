@@ -1374,7 +1374,7 @@ static void present240x160(SDL_Surface* target) {
 			else if (sy >= 158) y_mul = sh_bot[sy - 158];
 
 			const uint32_t* srow = src_px + sy * src_pitch;
-			int dy0 = 32 + sy * 4;
+			int dy0 = 64 + sy * 4;
 			uint32_t* d0 = dst_px + (dy0 + 0) * dst_pitch + 32;
 			uint32_t* d1 = dst_px + (dy0 + 1) * dst_pitch + 32;
 			uint32_t* d2 = dst_px + (dy0 + 2) * dst_pitch + 32;
@@ -1442,38 +1442,27 @@ void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
 
 	SDL_Surface* bg_snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
 
-	// 18 frames @ 60Hz (~290ms): micro-press recoil -> cart drop / box zoom -> LCD power-on flash
-	for (int t = 1; t <= 18; t++) {
+	// 7 snappy frames (~95ms): crisp recoil -> cart snap / box zoom straight into game
+	for (int t = 1; t <= 7; t++) {
 		if (bg_snap) SDL_BlitSurface(bg_snap, NULL, gba_fb, NULL);
-		if (t <= 4) {
-			// Tactile micro-press recoil
-			float p = (float)t / 4.0f;
-			int drop = (int)(p * 4.0f);
-			blendRect(gba_fb, 0, 0, 240, 160, 0x101318, (uint8_t)(p * 64.0f));
-			drawGameMedia240(gba_fb, 120, 74 + drop, 72 - drop, item, 1, cart_mode, mood, shellCol, lipCol);
-		} else if (t <= 12) {
-			// Cartridge snaps into slot OR Box Art zooms forward to fill LCD
-			float p = (float)(t - 4) / 8.0f;
+		if (t <= 5) {
+			float p = (float)t / 5.0f;
 			float e = p * p * (3.0f - 2.0f * p);
-			blendRect(gba_fb, 0, 0, 240, 160, 0x101318, (uint8_t)(64.0f + e * 140.0f));
+			blendRect(gba_fb, 0, 0, 240, 160, 0x0C0F14, (uint8_t)(48.0f + e * 180.0f));
 			if (cart_mode) {
-				int cy = 78 + (int)(e * 96.0f);
-				int sz = 68 + (int)(e * 24.0f);
+				int cy = 76 + (int)(e * 96.0f);
+				int sz = 70 + (int)(e * 24.0f);
 				drawGameMedia240(gba_fb, 120, cy, sz, item, 1, 1, mood, shellCol, lipCol);
 			} else {
-				int sz = 68 + (int)(e * 110.0f);
+				int sz = 70 + (int)(e * 110.0f);
 				drawGameMedia240(gba_fb, 120, 76, sz, item, 1, 0, mood, shellCol, lipCol);
 			}
 		} else {
-			// Quick GBA reflective LCD power-on flash straight into emulator
-			float p = (float)(t - 12) / 6.0f;
-			fillRect(gba_fb, 0, 0, 240, 160, 0x0C0F14);
-			uint8_t a = (uint8_t)((1.0f - p) * 210.0f);
-			blendRect(gba_fb, 0, 0, 240, 160, 0xE8F4EC, a);
+			fillRect(gba_fb, 0, 0, 240, 160, 0x000000);
 		}
 		present240x160(target);
 		GFX_flip(target);
-		SDL_Delay(14);
+		SDL_Delay(12);
 	}
 	if (bg_snap) SDL_FreeSurface(bg_snap);
 }
@@ -1489,19 +1478,13 @@ void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
 	int dh = (view_mode == BRICKED_VIEW_LIST) ? 42  : 32;
 
 	SDL_Surface* bg_snap = expanding ? SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0) : NULL;
-	for (int f = 1; f <= 16; f++) {
-		float animT = (float)f / 16.0f;
+	for (int f = 1; f <= 8; f++) {
+		float animT = (float)f / 8.0f;
 		int rx, ry, rw, rh;
 		if (expanding) {
-			if (animT < 0.18f) {
-				int sq = (int)(sinf((animT / 0.18f) * (float)M_PI) * 3.0f);
-				rx = dx + sq; ry = dy + sq; rw = dw - sq * 2; rh = dh - sq * 2;
-			} else {
-				float p = (animT - 0.18f) / 0.82f;
-				float t = powf(1.0f - p, 3.0f);
-				rx = (int)(dx * t); ry = (int)(dy * t);
-				rw = 240 + (int)((dw - 240) * t); rh = 160 + (int)((dh - 160) * t);
-			}
+			float t = powf(1.0f - animT, 3.0f);
+			rx = (int)(dx * t); ry = (int)(dy * t);
+			rw = 240 + (int)((dw - 240) * t); rh = 160 + (int)((dh - 160) * t);
 		} else {
 			float e = easeOutBack(animT);
 			rx = (int)(dx * e); ry = (int)(dy * e);
@@ -1517,7 +1500,7 @@ void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
 		SDL_BlitScaled(paused_shot, NULL, gba_fb, &dst);
 		present240x160(target);
 		GFX_flip(target);
-		SDL_Delay(14);
+		SDL_Delay(12);
 	}
 	if (bg_snap) SDL_FreeSurface(bg_snap);
 	if (!expanding) spawnSparks((float)(dx + dw / 2), (float)(dy + dh / 2), th->accent, 8);

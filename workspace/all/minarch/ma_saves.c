@@ -100,9 +100,10 @@ void SRAM_write(void) {
 	if (!sram || sram_size != fwrite(sram, 1, sram_size, sram_file)) {
 		LOG_error("Error writing SRAM data to file\n");
 	}
+	fflush(sram_file);
+	fsync(fileno(sram_file));
 	fclose(sram_file);
 #endif
-	sync();
 }
 
 ///////////////////////////////////////
@@ -149,9 +150,9 @@ void RTC_write(void) {
 		LOG_error("Error writing RTC data to file\n");
 	}
 
+	fflush(rtc_file);
+	fsync(fileno(rtc_file));
 	fclose(rtc_file);
-
-	sync();
 }
 
 ///////////////////////////////////////

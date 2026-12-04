@@ -1278,8 +1278,8 @@ static int autoResume(void) {
 
 	// putFile(LAST_PATH, FAUX_RECENT_PATH); // saveLast() will crash here because top is NULL
 
-	char act[256];
-	sprintf(act, "gametimectl.elf start '%s'", escapeSingleQuotes(sd_path));
+	char act[272];
+	sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_path));
 	system(act);
 
 	char cmd[256];
@@ -1394,8 +1394,8 @@ static void openRom(char* path, char* last) {
 	// so we need to save the path before we call that
 	addRecent(recent_path, recent_alias); // yiiikes
 	saveLast(last==NULL ? sd_path : last);
-	char act[256];
-	sprintf(act, "gametimectl.elf start '%s'", escapeSingleQuotes(sd_path));
+	char act[272];
+	sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_path));
 	system(act);
 	char cmd[256];
 	// dont escape sd_path again because it was already escaped for gametimectl and function modifies input str aswell
@@ -2486,7 +2486,7 @@ int main (int argc, char *argv[]) {
 		lastScreen = SCREEN_GAME;
 
 	// make sure we have no running games logged as active anymore (we might be launching back into the UI here)
-	system("gametimectl.elf stop_all");
+	system("gametimectl.elf stop_all >/dev/null 2>&1 &");
 
 	GFX_setVsync(VSYNC_STRICT);
 	PWR_setCPUSpeed(CPU_SPEED_AUTO);
@@ -3535,12 +3535,8 @@ int main (int argc, char *argv[]) {
 				lastScreen = SCREEN_QUICKMENU;
 			}
 			else if(startgame) {
-				//pilltargetY = +screen->w;
-				//animationdirection = ANIM_NONE;
 				GFX_clearLayers(LAYER_ALL);
 				GFX_clear(screen);
-				GFX_flipHidden();
-				GFX_animateSurfaceOpacity(tmpOldScreen,0,0,screen->w,screen->h,255,0,CFG_getMenuTransitions() ? 150:20,LAYER_BACKGROUND);
 			}
 			else if(currentScreen == SCREEN_GAMESWITCHER) {
 				GFX_clearLayers(LAYER_ALL);

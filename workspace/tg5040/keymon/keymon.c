@@ -191,12 +191,6 @@ int main (int argc, char *argv[]) {
 				val = GetBrightness();
 				if (val<BRIGHTNESS_MAX) SetBrightness(++val);
 			}
-			else if (menu2_pressed) {
-				val = GetColortemp();
-				if (val<COLORTEMP_MAX) {
-					SetColortemp(++val);
-				}
-			}
 			else {
 				val = GetVolume();
 				if (val<VOLUME_MAX) SetVolume(++val);
@@ -210,12 +204,6 @@ int main (int argc, char *argv[]) {
 			if (menu_pressed) {
 				val = GetBrightness();
 				if (val>BRIGHTNESS_MIN) SetBrightness(--val);
-			}
-			else if (menu2_pressed) {
-				val = GetColortemp();
-				if (val>COLORTEMP_MIN) {
-					SetColortemp(--val);
-				}
 			}
 			else {
 				val = GetVolume();
