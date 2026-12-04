@@ -351,9 +351,11 @@ static void Directory_index(Directory* self) {
     if (map) Hash_free(map);  // Free the map at the end
 }
 
+#define FAUX_FAVS_PATH SDCARD_PATH "/.bricked_favorites"
 static Array* getRoot(void);
 static Array* getRoms(void);
 static Array* getRecents(void);
+static Array* getFavorites(void);
 static Array* getCollection(char* path);
 static Array* getDiscs(char* path);
 static Array* getEntries(char* path);
@@ -364,12 +366,15 @@ static Directory* Directory_new(char* path, int selected) {
 
 	Directory* self = malloc(sizeof(Directory));
 	self->path = strdup(path);
-	self->name = strdup(display_name);
+	self->name = strdup(exactMatch(path, FAUX_FAVS_PATH) ? "Favorites" : display_name);
 	if (exactMatch(path, SDCARD_PATH)) {
 		self->entries = getRoot();
 	}
 	else if (exactMatch(path, FAUX_RECENT_PATH)) {
 		self->entries = getRecents();
+	}
+	else if (exactMatch(path, FAUX_FAVS_PATH)) {
+		self->entries = getFavorites();
 	}
 	else if (exactMatch(path, ROMS_PATH)) {
 		self->entries = getRoms();
@@ -469,20 +474,36 @@ static char slot_path[256];
 static char preview_path[256];
 static int animationdirection = 0;
 
-// BrickedUI: Hammer Metal Shelf/List frontend, Save States drawer & Hold-MENU dock state
+// BrickedUI: Hammer Metal List/Shelf frontend, L/R Header Tabs, Favorites & Cached Render State
+#define BRICKED_MAX_TABS 16
+typedef struct {
+	char label[24];
+	char path[256];
+} BrickedTab;
+static BrickedTab bricked_tabs[BRICKED_MAX_TABS];
+static const char* bricked_tab_labels[BRICKED_MAX_TABS];
+static int bricked_tab_count = 0;
+static int bricked_active_tab = 0;
+
+static BrickedShelfItem* bricked_cached_items = NULL;
+static char (*bricked_cached_art)[512] = NULL;
+static int bricked_cached_count = 0;
+static Directory* bricked_cached_dir = NULL;
+static int bricked_cache_dirty = 1;
+static uint32_t bricked_last_poll_ms = 0;
+static int bricked_bat_pct = 100;
+
 static char bricked_suspended_rom[256] = {0};
 static char bricked_suspended_shot[256] = {0};
 static SDL_Surface* bricked_suspended_surf = NULL;
 static int bricked_just_shrunk = 0;
 static uint32_t bricked_menu_press_ms = 0;
 static int bricked_menu_hold_fired = 0;
-static BrickedViewMode bricked_view_mode = BRICKED_VIEW_SHELF;
+static BrickedViewMode bricked_view_mode = BRICKED_VIEW_LIST;
 static int bricked_cart_mode = 0;
 static int bricked_slots_open = 0;
 static int bricked_slot_idx = 0;
 static int bricked_resume_slot = -1;
-static uint32_t bricked_select_press_ms = 0;
-static int bricked_select_hold_fired = 0;
 static BrickedSettingsState bricked_cfg = {0};
 #define BRICKED_MENU_HOLD_MS 350
 
@@ -934,6 +955,20 @@ static Array* getRecents(void) {
 		if(entry)
 			Array_push(entries, entry);
 	}
+	return entries;
+}
+
+static Array* getFavorites(void) {
+	Array* entries = Array_new();
+	int n = BrickedUI_getFavoriteCount();
+	for (int i = 0; i < n; i++) {
+		const char* fp = BrickedUI_getFavoritePath(i);
+		if (fp && exists((char*)fp)) {
+			int type = suffixMatch(".pak", (char*)fp) ? ENTRY_PAK : ENTRY_ROM;
+			Array_push(entries, Entry_new((char*)fp, type));
+		}
+	}
+	EntryArray_sort(entries);
 	return entries;
 }
 
@@ -2364,6 +2399,61 @@ int main (int argc, char *argv[]) {
 	initImageLoaderPool();
 	BrickedUI_init();
 	Menu_init();
+	// Build L/R Header Tabs: GBA first, then other consoles with ROMs, then Recent, Fav, Tools
+	bricked_tab_count = 0;
+	{
+		Array* rom_dirs = getRoms();
+		for (int pass = 0; pass < 2; pass++) {
+			for (int i = 0; i < rom_dirs->count && bricked_tab_count < BRICKED_MAX_TABS - 3; i++) {
+				Entry* re = rom_dirs->items[i];
+				int is_gba = (strstr(re->path, "(GBA)") != NULL || strstr(re->path, "(MGBA)") != NULL);
+				if ((pass == 0 && !is_gba) || (pass == 1 && is_gba)) continue;
+				char tag[24] = {0};
+				const char* lp = strrchr(re->path, '(');
+				const char* rp = lp ? strchr(lp, ')') : NULL;
+				if (lp && rp && (rp - lp - 1) > 0 && (rp - lp - 1) < (int)sizeof(tag)) {
+					memcpy(tag, lp + 1, (size_t)(rp - lp - 1));
+					tag[rp - lp - 1] = '\0';
+				} else {
+					snprintf(tag, sizeof(tag), "%.12s", re->name);
+				}
+				snprintf(bricked_tabs[bricked_tab_count].label, sizeof(bricked_tabs[0].label), "%s", tag);
+				snprintf(bricked_tabs[bricked_tab_count].path, sizeof(bricked_tabs[0].path), "%s", re->path);
+				bricked_tab_labels[bricked_tab_count] = bricked_tabs[bricked_tab_count].label;
+				bricked_tab_count++;
+			}
+		}
+		EntryArray_free(rom_dirs);
+		if (bricked_tab_count < BRICKED_MAX_TABS) {
+			snprintf(bricked_tabs[bricked_tab_count].label, sizeof(bricked_tabs[0].label), "Recent");
+			snprintf(bricked_tabs[bricked_tab_count].path, sizeof(bricked_tabs[0].path), "%s", FAUX_RECENT_PATH);
+			bricked_tab_labels[bricked_tab_count] = bricked_tabs[bricked_tab_count].label;
+			bricked_tab_count++;
+		}
+		if (bricked_tab_count < BRICKED_MAX_TABS) {
+			snprintf(bricked_tabs[bricked_tab_count].label, sizeof(bricked_tabs[0].label), "Fav");
+			snprintf(bricked_tabs[bricked_tab_count].path, sizeof(bricked_tabs[0].path), "%s", FAUX_FAVS_PATH);
+			bricked_tab_labels[bricked_tab_count] = bricked_tabs[bricked_tab_count].label;
+			bricked_tab_count++;
+		}
+		if (hasTools() && !simple_mode && bricked_tab_count < BRICKED_MAX_TABS) {
+			snprintf(bricked_tabs[bricked_tab_count].label, sizeof(bricked_tabs[0].label), "Tools");
+			snprintf(bricked_tabs[bricked_tab_count].path, sizeof(bricked_tabs[0].path), "%s/Tools/%s", SDCARD_PATH, PLATFORM);
+			bricked_tab_labels[bricked_tab_count] = bricked_tabs[bricked_tab_count].label;
+			bricked_tab_count++;
+		}
+		int matched = -1;
+		for (int i = 0; i < bricked_tab_count; i++) {
+			if (top && exactMatch(top->path, bricked_tabs[i].path)) { matched = i; break; }
+		}
+		if (matched >= 0) {
+			bricked_active_tab = matched;
+		} else if (bricked_tab_count > 0) {
+			bricked_active_tab = 0;
+			openDirectory(bricked_tabs[0].path, 0);
+		}
+		bricked_cache_dirty = 1;
+	}
 	int qm_row = 0;
 	int qm_col = 0;
 	int qm_slot = 0;
@@ -2372,7 +2462,7 @@ int main (int argc, char *argv[]) {
 	// LOG_info("- menu init: %lu\n", SDL_GetTicks() - main_begin);
 
 	int lastScreen = SCREEN_OFF;
-	int currentScreen = CFG_getDefaultView();
+	int currentScreen = SCREEN_GAMELIST;
 
 	if(exists(GAME_SWITCHER_PERSIST_PATH)) {
 		// consider this "consumed", dont bring up the switcher next time we regularly exit a game
@@ -2702,57 +2792,47 @@ int main (int argc, char *argv[]) {
 				}
 			}
 			else {
-				if (PAD_justPressed(BTN_SELECT)) {
-					bricked_select_press_ms = now;
-					bricked_select_hold_fired = 0;
-				}
-				if (PAD_isPressed(BTN_SELECT) && !bricked_select_hold_fired && (now - bricked_select_press_ms >= BRICKED_MENU_HOLD_MS)) {
-					bricked_select_hold_fired = 1;
-					currentScreen = SCREEN_GAMESWITCHER;
-					switcher_selected = 0;
-					BrickedUI_playSFX(BRICKED_SFX_TAB);
-					dirty = 1;
-				}
-				if (PAD_justPressed(BTN_START)) {
-					// BrickedUI: START opens 240x160 4-tab Settings Hub (Display | Scrape | Wi-Fi | BT)
+				if (PAD_justPressed(BTN_START) || (!bricked_menu_hold_fired && PAD_tappedMenu(now))) {
+					// BrickedUI: Tap MENU or START opens 240x160 4-tab Settings Hub
 					bricked_cfg.open = 1;
 					bricked_cfg.slide = 0.0f;
 					BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 					dirty = 1;
 				}
-				else if (!bricked_menu_hold_fired && PAD_tappedMenu(now)) {
-					// Tap MENU always opens Quick Menu / Settings
-					currentScreen = SCREEN_QUICKMENU;
-					qm_col = 0;
-					qm_row = 0;
-					qm_shift = 0;
-					qm_slot = 0;
-					BrickedUI_playSFX(BRICKED_SFX_PAUSE_OPEN);
-					dirty = 1;
-					folderbgchanged = 1;
-					if (!HAS_POWER_BUTTON && !simple_mode) PWR_enableSleep();
-				}
-				else if (!bricked_select_hold_fired && PAD_tappedSelect(now)) {
-					// Tap SELECT toggles Hammer Shelf <-> List View (Hold SELECT opens Game Switcher)
+				else if (PAD_justPressed(BTN_SELECT)) {
+					// BrickedUI: Tap SELECT cleanly toggles List <-> Shelf View
 					bricked_view_mode = (bricked_view_mode == BRICKED_VIEW_SHELF) ? BRICKED_VIEW_LIST : BRICKED_VIEW_SHELF;
 					BrickedUI_onViewSwitch(top->selected);
-					GFX_clearLayers(LAYER_ALL);
-					folderbgchanged = 1;
-					thumbchanged = 1;
+					dirty = 1;
+				}
+				else if (bricked_tab_count > 1 && PAD_justPressed(BTN_L1) && !PAD_isPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
+					// BrickedUI: L1 switches to previous Header Tab (GBA / Recent / Fav / Tools)
+					bricked_active_tab = (bricked_active_tab + bricked_tab_count - 1) % bricked_tab_count;
+					openDirectory(bricked_tabs[bricked_active_tab].path, 0);
+					bricked_cache_dirty = 1;
+					total = top->entries->count;
+					selected = top->selected;
+					BrickedUI_onViewSwitch(top->selected);
+					BrickedUI_playSFX(BRICKED_SFX_TAB);
+					dirty = 1;
+				}
+				else if (bricked_tab_count > 1 && PAD_justPressed(BTN_R1) && !PAD_isPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) {
+					// BrickedUI: R1 switches to next Header Tab (GBA / Recent / Fav / Tools)
+					bricked_active_tab = (bricked_active_tab + 1) % bricked_tab_count;
+					openDirectory(bricked_tabs[bricked_active_tab].path, 0);
+					bricked_cache_dirty = 1;
+					total = top->entries->count;
+					selected = top->selected;
+					BrickedUI_onViewSwitch(top->selected);
+					BrickedUI_playSFX(BRICKED_SFX_TAB);
 					dirty = 1;
 				}
 				else if (total>0) {
 					if (bricked_view_mode == BRICKED_VIEW_SHELF) {
-						if (PAD_justRepeated(BTN_LEFT)) {
+						if (PAD_justRepeated(BTN_LEFT) || PAD_justRepeated(BTN_UP)) {
 							selected = (selected - 1 + total) % total;
 						}
-						else if (PAD_justRepeated(BTN_RIGHT)) {
-							selected = (selected + 1) % total;
-						}
-						else if (PAD_justRepeated(BTN_UP)) {
-							selected = (selected - 1 + total) % total;
-						}
-						else if (PAD_justRepeated(BTN_DOWN)) {
+						else if (PAD_justRepeated(BTN_RIGHT) || PAD_justRepeated(BTN_DOWN)) {
 							selected = (selected + 1) % total;
 						}
 						if (selected < top->start) { top->start = selected; top->end = MIN(total, top->start + MAIN_ROW_COUNT); }
@@ -2824,33 +2904,6 @@ int main (int argc, char *argv[]) {
 					}
 				}
 
-				if (total > 0 && PAD_justRepeated(BTN_L1) && !PAD_isPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) { // previous alpha
-					Entry* entry = top->entries->items[selected];
-					int i = entry->alpha-1;
-					if (i>=0) {
-						selected = top->alphas->items[i];
-						if (total>MAIN_ROW_COUNT) {
-							top->start = selected;
-							top->end = top->start + MAIN_ROW_COUNT;
-							if (top->end>total) top->end = total;
-							top->start = top->end - MAIN_ROW_COUNT;
-						}
-					}
-				}
-				else if (total > 0 && PAD_justRepeated(BTN_R1) && !PAD_isPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) { // next alpha
-					Entry* entry = top->entries->items[selected];
-					int i = entry->alpha+1;
-					if (i<top->alphas->count) {
-						selected = top->alphas->items[i];
-						if (total>MAIN_ROW_COUNT) {
-							top->start = selected;
-							top->end = top->start + MAIN_ROW_COUNT;
-							if (top->end>total) top->end = total;
-							top->start = top->end - MAIN_ROW_COUNT;
-						}
-					}
-				}
-
 				if (selected!=top->selected) {
 					int nav_dir = ((selected > top->selected && !(top->selected == 0 && selected == total - 1)) || (top->selected == total - 1 && selected == 0)) ? 1 : -1;
 					top->selected = selected;
@@ -2863,7 +2916,20 @@ int main (int argc, char *argv[]) {
 				if (dirty && total>0)
 					readyResume(entry);
 
-				if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_Y)) {
+				if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_R2)) {
+					// BrickedUI: R2 toggles Favorite on selected game
+					BrickedUI_toggleFavorite(entry->path);
+					if (exactMatch(top->path, FAUX_FAVS_PATH)) {
+						Directory* old_top = top;
+						top = Directory_new(FAUX_FAVS_PATH, 0);
+						stack->items[stack->count - 1] = top;
+						Directory_free(old_top);
+						bricked_cache_dirty = 1;
+						total = top->entries->count;
+					}
+					dirty = 1;
+				}
+				else if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_Y)) {
 					// BrickedUI: Y opens 3:2 Screenshot Save States Drawer
 					bricked_slots_open = 1;
 					bricked_slot_idx = 0;
@@ -2893,15 +2959,17 @@ int main (int argc, char *argv[]) {
 					if(entry->type == ENTRY_DIR) {
 						animationdirection = ANIM_NONE;
 						total = top->entries->count;
+						bricked_cache_dirty = 1;
 						BrickedUI_onViewSwitch(top->selected);
 					}
 					dirty = 1;
 
 					if (total>0) readyResume(top->entries->items[top->selected]);
 				}
-				else if (PAD_justPressed(BTN_B) && stack->count>1) {
+				else if (PAD_justPressed(BTN_B) && stack->count>1 && (bricked_tab_count == 0 || !exactMatch(top->path, bricked_tabs[bricked_active_tab].path))) {
 					closeDirectory();
 					BrickedUI_playSFX(BRICKED_SFX_BACK);
+					bricked_cache_dirty = 1;
 					BrickedUI_onViewSwitch(top->selected);
 					animationdirection = ANIM_NONE;
 					total = top->entries->count;
@@ -2937,14 +3005,14 @@ int main (int argc, char *argv[]) {
 				GFX_clearLayers(LAYER_SCROLLTEXT);
 				GFX_clearLayers(LAYER_IDK2);
 			}
-			GFX_clear(screen);
+			if (currentScreen != SCREEN_GAMELIST) GFX_clear(screen);
 
 			if(CFG_getGameSwitcherCurtain() > 0 && currentScreen == SCREEN_GAMESWITCHER) {
 				GFX_blitTopCurtain(screen);
 				GFX_blitBottomCurtain(screen);
 			}
 
-			int ow = GFX_blitHardwareGroup(screen, show_setting);
+			int ow = (currentScreen != SCREEN_GAMELIST) ? GFX_blitHardwareGroup(screen, show_setting) : 0;
 			if (currentScreen == SCREEN_QUICKMENU) {
 				if(lastScreen != SCREEN_QUICKMENU) {
 					GFX_clearLayers(LAYER_BACKGROUND);
@@ -3247,28 +3315,40 @@ int main (int argc, char *argv[]) {
 				switcherSur = GFX_captureRendererToSurface();
 				lastScreen = SCREEN_GAMESWITCHER;
 			}
-			else { // if currentscreen == SCREEN_GAMELIST — exact 240x160 Hammer Metal UI (4x + GBA Bezel)
-				GFX_clearLayers(LAYER_ALL);
+			else { // if currentscreen == SCREEN_GAMELIST — locked 60fps 240x160 Hammer Metal UI (4x AGB-001 LCD + GBA Bezel)
+				if (lastScreen != SCREEN_GAMELIST) {
+					GFX_clearLayers(LAYER_ALL);
+					BrickedUI_invalidateBezel();
+				}
 				is_scrolling = 0;
-				BrickedShelfItem* shelf_items = (total > 0) ? calloc((size_t)total, sizeof(BrickedShelfItem)) : NULL;
-				char (*art_paths)[512] = (total > 0) ? calloc((size_t)total, 512) : NULL;
-				if (shelf_items && art_paths) {
-					for (int i = 0; i < total; i++) {
-						Entry* se = top->entries->items[i];
-						shelf_items[i].title = se->name;
-						shelf_items[i].path = se->path;
-						shelf_items[i].is_dir = (se->type == ENTRY_DIR);
-						char pcopy[512];
-						strncpy(pcopy, se->path, sizeof(pcopy) - 1); pcopy[sizeof(pcopy) - 1] = '\0';
-						char* slash = strrchr(pcopy, '/');
-						if (slash) {
-							*slash = '\0';
-							char stem[256];
-							strncpy(stem, slash + 1, sizeof(stem) - 1); stem[sizeof(stem) - 1] = '\0';
-							char* dot = strrchr(stem, '.');
-							if (dot) *dot = '\0';
-							snprintf(art_paths[i], 512, "%s/.media/%s.png", pcopy, stem);
-							shelf_items[i].art_path = art_paths[i];
+				if (bricked_cache_dirty || bricked_cached_dir != top || bricked_cached_count != total) {
+					free(bricked_cached_items); bricked_cached_items = NULL;
+					free(bricked_cached_art);   bricked_cached_art = NULL;
+					bricked_cached_count = total;
+					bricked_cached_dir = top;
+					bricked_cache_dirty = 0;
+					if (total > 0) {
+						bricked_cached_items = calloc((size_t)total, sizeof(BrickedShelfItem));
+						bricked_cached_art   = calloc((size_t)total, 512);
+						if (bricked_cached_items && bricked_cached_art) {
+							for (int i = 0; i < total; i++) {
+								Entry* se = top->entries->items[i];
+								bricked_cached_items[i].title = se->name;
+								bricked_cached_items[i].path = se->path;
+								bricked_cached_items[i].is_dir = (se->type == ENTRY_DIR);
+								char pcopy[512];
+								strncpy(pcopy, se->path, sizeof(pcopy) - 1); pcopy[sizeof(pcopy) - 1] = '\0';
+								char* slash = strrchr(pcopy, '/');
+								if (slash) {
+									*slash = '\0';
+									char stem[256];
+									strncpy(stem, slash + 1, sizeof(stem) - 1); stem[sizeof(stem) - 1] = '\0';
+									char* dot = strrchr(stem, '.');
+									if (dot) *dot = '\0';
+									snprintf(bricked_cached_art[i], 512, "%s/.media/%s.png", pcopy, stem);
+									bricked_cached_items[i].art_path = bricked_cached_art[i];
+								}
+							}
 						}
 					}
 				}
@@ -3280,24 +3360,24 @@ int main (int argc, char *argv[]) {
 					const char* rf = strrchr(slot_e->path, '/');
 					slot_rf = rf ? (rf + 1) : slot_e->path;
 				}
-				int is_chg = 0, bat_pct = 100;
-				PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
-				bricked_cfg.wifi_on = WIFI_enabled();
-				bricked_cfg.bt_on = BT_enabled();
-				bricked_cfg.bt_connected = PLAT_btIsConnected();
-				BrickedUI_renderHome(screen, bricked_view_mode, top->name, shelf_items, total, top->selected,
-				                     bricked_cart_mode, bricked_suspended_surf,
-				                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, &bricked_cfg, bat_pct);
-				free(shelf_items);
-				free(art_paths);
-				BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', bat_pct);
-				if (bricked_just_shrunk && bricked_suspended_surf) {
-					BrickedUI_playShrinkAnim(screen, bricked_suspended_surf, bricked_view_mode, 0);
-					bricked_just_shrunk = 0;
+				if (bricked_last_poll_ms == 0 || (now - bricked_last_poll_ms >= 2000)) {
+					bricked_last_poll_ms = now;
+					int is_chg = 0;
+					PLAT_getBatteryStatusFine(&is_chg, &bricked_bat_pct);
+					bricked_cfg.wifi_on = WIFI_enabled();
+					bricked_cfg.bt_on = BT_enabled();
+					bricked_cfg.bt_connected = PLAT_btIsConnected();
 				}
+				BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
+				                     bricked_cached_items, total, top->selected,
+				                     bricked_cart_mode, bricked_suspended_surf,
+				                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, &bricked_cfg, bricked_bat_pct);
+				BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', bricked_bat_pct);
+				bricked_just_shrunk = 0;
 				if (show_setting && !GetHDMI()) {
 					GFX_blitHardwareGroup(screen, show_setting);
 					GFX_blitHardwareHints(screen, show_setting);
+					BrickedUI_invalidateBezel();
 				}
 				lastScreen = SCREEN_GAMELIST;
 			}
@@ -3547,6 +3627,8 @@ int main (int argc, char *argv[]) {
 		}
 	}
 
+	free(bricked_cached_items); bricked_cached_items = NULL;
+	free(bricked_cached_art);   bricked_cached_art = NULL;
 	BrickedUI_quit();
 	Menu_quit();
 	PWR_quit();

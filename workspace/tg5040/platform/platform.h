@@ -81,7 +81,7 @@ extern int is_brickpro;
 #define JOY_LEFT		JOY_NA
 #define JOY_RIGHT		JOY_NA
 
-#define JOY_SELECT		6
+#define JOY_SELECT		(is_brick?8:6)
 #define JOY_START		7
 
 // TODO: these ended up swapped in the first public release of stock :sob:
@@ -99,7 +99,7 @@ extern int is_brickpro;
 #define JOY_L4          (is_brickpro?11:JOY_NA)
 #define JOY_R4          (is_brickpro?12:JOY_NA)
 
-#define JOY_MENU		8
+#define JOY_MENU		(is_brick?6:8)
 #define JOY_MENU_ALT    (is_brickpro?15:JOY_NA)
 #define JOY_POWER		102
 #define JOY_PLUS		(is_brick||is_brickpro?14:128)
@@ -131,7 +131,7 @@ extern int is_brickpro;
 #define BTN_WAKE 			BTN_POWER
 #define BTN_MOD_VOLUME 		BTN_NONE
 #define BTN_MOD_BRIGHTNESS 	BTN_MENU
-#define BTN_MOD_COLORTEMP 	BTN_SELECT
+#define BTN_MOD_COLORTEMP 	BTN_NONE
 #define BTN_MOD_PLUS 		BTN_PLUS
 #define BTN_MOD_MINUS 		BTN_MINUS
 

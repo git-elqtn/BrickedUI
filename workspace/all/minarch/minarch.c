@@ -22,18 +22,20 @@
 #include "ma_environment.h"
 #include "ma_config.h"
 #include "ma_runframe.h"
+#include "../nextui/brickedui_theme.h"
 
 ///////////////////////////////////////
 
 SDL_Surface* screen;
 int quit = 0;
+int bricked_shrink_exit = 0;
 int newScreenshot = 0;
 int show_menu = 0;
 int simple_mode = 0;
 enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
 
 // default frontend options
-int screen_scaling = SCALE_ASPECT;
+int screen_scaling = SCALE_NATIVE;
 int resampling_quality = 2;
 int ambient_mode = 0;
 int screen_sharpness = SHARPNESS_SOFT;
@@ -344,11 +346,17 @@ int main(int argc , char* argv[]) {
 		pixels, cw, ch, 32, cw * 4, SDL_PIXELFORMAT_ABGR8888
 	);
 	SDL_Surface* converted = SDL_ConvertSurfaceFormat(rawSurface, screen->format->format, 0);
-	screen = converted;
 	SDL_FreeSurface(rawSurface);
-	free(pixels); 
-	GFX_animateSurfaceOpacity(converted, 0, 0, cw, ch, 255, 0, CFG_getMenuTransitions() ? 200 : 20, 1);
-	SDL_FreeSurface(converted); 
+	free(pixels);
+	if (bricked_shrink_exit && converted) {
+		SND_overrideMute(1);
+		BrickedUI_init();
+		BrickedUI_playShrinkAnim(screen, converted, BRICKED_VIEW_LIST, 0);
+		BrickedUI_quit();
+	} else {
+		GFX_animateSurfaceOpacity(converted, 0, 0, cw, ch, 255, 0, CFG_getMenuTransitions() ? 200 : 20, 1);
+	}
+	SDL_FreeSurface(converted);
 	
 	Video_cleanup();
 

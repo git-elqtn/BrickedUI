@@ -15,8 +15,10 @@
 
 #define BRICKED_STATUS_FILE SHARED_USERDATA_PATH "/.minui/bricked_status.txt"
 #define BRICKED_PREFS_FILE  SHARED_USERDATA_PATH "/.minui/bricked_prefs.txt"
+#define BRICKED_FAVS_FILE   SHARED_USERDATA_PATH "/.minui/bricked_favorites.txt"
 #define BRICKED_MAX_STATUS  256
-#define BRICKED_ART_CACHE   10
+#define BRICKED_MAX_FAVS    256
+#define BRICKED_ART_CACHE   24
 #define BRICKED_MAX_SPARKS  24
 
 typedef struct {
@@ -41,6 +43,7 @@ typedef struct {
 typedef struct {
 	char path[512];
 	SDL_Surface* surf;
+	int missing; // 1 = negative cache hit (do not re-stat SD card!)
 	uint32_t used_tick;
 } ArtCacheSlot;
 
@@ -50,8 +53,15 @@ typedef struct {
 	uint32_t col;
 } Spark;
 
+typedef struct {
+	int16_t* pcm;
+	Uint32 bytes;
+} SfxBuf;
+
 static StatusEntry status_db[BRICKED_MAX_STATUS];
 static int status_count = 0;
+static char favs_db[BRICKED_MAX_FAVS][256];
+static int favs_count = 0;
 static ArtCacheSlot art_cache[BRICKED_ART_CACHE];
 static uint32_t art_cache_clock = 0;
 
@@ -61,11 +71,16 @@ static int sfx_enabled = 1;
 static SDL_Surface* gba_fb = NULL;
 static SDL_Surface* bezel_surf = NULL;
 static int bezel_tried = 0;
+static int bezel_drawn = 0;
+static SDL_Surface* bezel_last_target = NULL;
+static uint32_t last_led_col = 0xFFFFFFFFu;
 
-// 60fps animation state (matches brickedui_demo_v5_hammer.html)
+// 60fps spring animation state (both Shelf & List views)
 static uint32_t anim_tick = 0;
 static float shelf_pos = 0.0f;
 static float shelf_vel = 0.0f;
+static float list_pos = 0.0f;
+static float list_vel = 0.0f;
 static float gloss_sweep = 1.0f;
 static int sparkle_tick = 0;
 static float slots_slide = 1.0f;
@@ -73,11 +88,13 @@ static int last_selected_seen = -1;
 static Spark sparks[BRICKED_MAX_SPARKS];
 static int spark_count = 0;
 
-// SDL2 Audio device for synthesized UI SFX
+// Pre-baked SDL2 Audio SFX buffers (zero per-press math/allocations)
 static SDL_AudioDeviceID sfx_dev = 0;
+static SfxBuf sfx_cache[BRICKED_SFX_COUNT];
+static int sfx_baked = 0;
 
 // ---------------------------------------------------------------------------
-// Synthesized UI SFX (16-bit mono 44100 Hz PCM via SDL_QueueAudio)
+// Pre-baked Synthesized UI SFX (16-bit mono 44100 Hz PCM)
 // ---------------------------------------------------------------------------
 static void ensureAudioDev(void) {
 	if (!sfx_enabled || sfx_dev) return;
@@ -114,7 +131,7 @@ static void mixTone(int16_t* buf, int total_samples, float start_s, float dur_s,
 	for (int i = 0; i < n; i++) {
 		float t = (float)i / (float)n;
 		float freq = f0 + (f1 - f0) * t;
-		float env = (i < 200) ? ((float)i / 200.0f) : expf(-4.5f * t);
+		float env = (i < 160) ? ((float)i / 160.0f) : expf(-4.5f * t);
 		phase += (2.0f * (float)M_PI * freq) / sr;
 		float s = tri ? (2.0f / (float)M_PI) * asinf(sinf(phase)) : sinf(phase);
 		int32_t v = (int32_t)buf[i0 + i] + (int32_t)(s * env * vol * 32767.0f);
@@ -124,88 +141,97 @@ static void mixTone(int16_t* buf, int total_samples, float start_s, float dur_s,
 	}
 }
 
+static void bakeAllSFX(void) {
+	if (sfx_baked) return;
+	sfx_baked = 1;
+	for (int id = 0; id < BRICKED_SFX_COUNT; id++) {
+		int total = 44100 / 3;
+		int16_t* pcm = calloc((size_t)total, sizeof(int16_t));
+		if (!pcm) continue;
+		switch ((BrickedSfxId)id) {
+			case BRICKED_SFX_FLICK_NEXT:
+				mixTone(pcm, total, 0.000f, 0.024f, 1060.0f, 424.0f, 0.14f, 1);
+				mixTone(pcm, total, 0.004f, 0.028f, 1396.9f, 1396.9f, 0.07f, 0);
+				total = 44100 / 22;
+				break;
+			case BRICKED_SFX_FLICK_PREV:
+				mixTone(pcm, total, 0.000f, 0.024f, 940.0f, 376.0f, 0.14f, 1);
+				mixTone(pcm, total, 0.004f, 0.028f, 1174.7f, 1174.7f, 0.07f, 0);
+				total = 44100 / 22;
+				break;
+			case BRICKED_SFX_FLIP:
+				mixTone(pcm, total, 0.000f, 0.026f, 680.0f, 272.0f, 0.15f, 1);
+				mixTone(pcm, total, 0.014f, 0.050f, 987.77f, 987.77f, 0.10f, 0);
+				total = 44100 / 12;
+				break;
+			case BRICKED_SFX_TAB:
+				mixTone(pcm, total, 0.000f, 0.024f, 740.0f, 300.0f, 0.14f, 1);
+				mixTone(pcm, total, 0.010f, 0.045f, 784.0f, 784.0f, 0.10f, 1);
+				mixTone(pcm, total, 0.032f, 0.055f, 1046.5f, 1046.5f, 0.10f, 0);
+				total = 44100 / 10;
+				break;
+			case BRICKED_SFX_LAUNCH:
+				// Crisp tactile cartridge clunk + GBA power-on ding
+				mixTone(pcm, total, 0.000f, 0.028f, 360.0f, 140.0f, 0.22f, 1);
+				mixTone(pcm, total, 0.035f, 0.024f, 860.0f, 344.0f, 0.14f, 1);
+				mixTone(pcm, total, 0.090f, 0.160f, 1318.5f, 1318.5f, 0.14f, 0);
+				mixTone(pcm, total, 0.115f, 0.180f, 2093.0f, 2093.0f, 0.12f, 0);
+				total = 44100 / 3;
+				break;
+			case BRICKED_SFX_SHRINK:
+				mixTone(pcm, total, 0.000f, 0.024f, 720.0f, 290.0f, 0.15f, 1);
+				mixTone(pcm, total, 0.010f, 0.055f, 880.0f, 880.0f, 0.12f, 0);
+				mixTone(pcm, total, 0.050f, 0.100f, 587.33f, 587.33f, 0.12f, 1);
+				total = 44100 / 5;
+				break;
+			case BRICKED_SFX_RESUME:
+				mixTone(pcm, total, 0.000f, 0.024f, 520.0f, 210.0f, 0.15f, 1);
+				mixTone(pcm, total, 0.010f, 0.055f, 587.33f, 587.33f, 0.12f, 1);
+				mixTone(pcm, total, 0.050f, 0.120f, 1174.66f, 1174.66f, 0.13f, 0);
+				total = 44100 / 4;
+				break;
+			case BRICKED_SFX_PAUSE_OPEN:
+				mixTone(pcm, total, 0.000f, 0.024f, 980.0f, 392.0f, 0.14f, 1);
+				mixTone(pcm, total, 0.018f, 0.065f, 1046.5f, 1046.5f, 0.10f, 0);
+				total = 44100 / 9;
+				break;
+			case BRICKED_SFX_QUIT:
+				mixTone(pcm, total, 0.000f, 0.024f, 460.0f, 190.0f, 0.14f, 1);
+				mixTone(pcm, total, 0.010f, 0.065f, 523.25f, 523.25f, 0.11f, 1);
+				mixTone(pcm, total, 0.055f, 0.120f, 329.63f, 329.63f, 0.11f, 0);
+				total = 44100 / 4;
+				break;
+			case BRICKED_SFX_BACK:
+				mixTone(pcm, total, 0.000f, 0.024f, 600.0f, 240.0f, 0.14f, 1);
+				mixTone(pcm, total, 0.008f, 0.045f, 523.25f, 523.25f, 0.11f, 1);
+				mixTone(pcm, total, 0.036f, 0.070f, 392.0f, 392.0f, 0.10f, 0);
+				total = 44100 / 7;
+				break;
+			case BRICKED_SFX_TOGGLE:
+				mixTone(pcm, total, 0.000f, 0.024f, 880.0f, 352.0f, 0.14f, 1);
+				mixTone(pcm, total, 0.010f, 0.045f, 1174.7f, 1174.7f, 0.10f, 0);
+				total = 44100 / 12;
+				break;
+			case BRICKED_SFX_BOOT:
+				mixTone(pcm, total, 0.020f, 0.080f, 1046.5f, 1046.5f, 0.14f, 1);
+				mixTone(pcm, total, 0.110f, 0.220f, 2093.0f, 2093.0f, 0.16f, 0);
+				mixTone(pcm, total, 0.130f, 0.200f, 1567.98f, 1567.98f, 0.10f, 1);
+				break;
+			default: break;
+		}
+		sfx_cache[id].pcm = pcm;
+		sfx_cache[id].bytes = (Uint32)(total * sizeof(int16_t));
+	}
+}
+
 void BrickedUI_playSFX(BrickedSfxId sfx) {
-	if (!sfx_enabled) return;
+	if (!sfx_enabled || sfx < 0 || sfx >= BRICKED_SFX_COUNT) return;
 	ensureAudioDev();
 	if (!sfx_dev) return;
-
-	int total = 44100 / 3; // up to ~333 ms buffer
-	int16_t* pcm = calloc((size_t)total, sizeof(int16_t));
-	if (!pcm) return;
-
-	switch (sfx) {
-		case BRICKED_SFX_FLICK_NEXT:
-			mixTone(pcm, total, 0.000f, 0.028f, 1060.0f, 424.0f, 0.14f, 1);
-			mixTone(pcm, total, 0.004f, 0.032f, 1396.9f, 1396.9f, 0.07f, 0);
-			total = 44100 / 20;
-			break;
-		case BRICKED_SFX_FLICK_PREV:
-			mixTone(pcm, total, 0.000f, 0.028f, 940.0f, 376.0f, 0.14f, 1);
-			mixTone(pcm, total, 0.004f, 0.032f, 1174.7f, 1174.7f, 0.07f, 0);
-			total = 44100 / 20;
-			break;
-		case BRICKED_SFX_FLIP:
-			mixTone(pcm, total, 0.000f, 0.028f, 680.0f, 272.0f, 0.15f, 1);
-			mixTone(pcm, total, 0.015f, 0.055f, 987.77f, 987.77f, 0.10f, 0);
-			total = 44100 / 12;
-			break;
-		case BRICKED_SFX_TAB:
-			mixTone(pcm, total, 0.000f, 0.026f, 740.0f, 300.0f, 0.14f, 1);
-			mixTone(pcm, total, 0.010f, 0.050f, 784.0f, 784.0f, 0.10f, 1);
-			mixTone(pcm, total, 0.035f, 0.060f, 1046.5f, 1046.5f, 0.10f, 0);
-			total = 44100 / 9;
-			break;
-		case BRICKED_SFX_LAUNCH:
-			mixTone(pcm, total, 0.000f, 0.030f, 400.0f, 180.0f, 0.18f, 1);
-			mixTone(pcm, total, 0.040f, 0.028f, 860.0f, 344.0f, 0.12f, 1);
-			mixTone(pcm, total, 0.050f, 0.070f, 659.25f, 659.25f, 0.13f, 1);
-			mixTone(pcm, total, 0.095f, 0.080f, 987.77f, 987.77f, 0.13f, 1);
-			mixTone(pcm, total, 0.140f, 0.140f, 1318.5f, 1318.5f, 0.13f, 0);
-			mixTone(pcm, total, 0.180f, 0.150f, 1975.5f, 1975.5f, 0.09f, 0);
-			break;
-		case BRICKED_SFX_SHRINK:
-			mixTone(pcm, total, 0.000f, 0.026f, 720.0f, 290.0f, 0.15f, 1);
-			mixTone(pcm, total, 0.010f, 0.060f, 880.0f, 880.0f, 0.12f, 0);
-			mixTone(pcm, total, 0.055f, 0.110f, 587.33f, 587.33f, 0.12f, 1);
-			total = 44100 / 5;
-			break;
-		case BRICKED_SFX_RESUME:
-			mixTone(pcm, total, 0.000f, 0.026f, 520.0f, 210.0f, 0.15f, 1);
-			mixTone(pcm, total, 0.010f, 0.060f, 587.33f, 587.33f, 0.12f, 1);
-			mixTone(pcm, total, 0.055f, 0.140f, 1174.66f, 1174.66f, 0.13f, 0);
-			total = 44100 / 4;
-			break;
-		case BRICKED_SFX_PAUSE_OPEN:
-			mixTone(pcm, total, 0.000f, 0.025f, 980.0f, 392.0f, 0.14f, 1);
-			mixTone(pcm, total, 0.020f, 0.070f, 1046.5f, 1046.5f, 0.10f, 0);
-			total = 44100 / 9;
-			break;
-		case BRICKED_SFX_QUIT:
-			mixTone(pcm, total, 0.000f, 0.026f, 460.0f, 190.0f, 0.14f, 1);
-			mixTone(pcm, total, 0.010f, 0.070f, 523.25f, 523.25f, 0.11f, 1);
-			mixTone(pcm, total, 0.060f, 0.140f, 329.63f, 329.63f, 0.11f, 0);
-			total = 44100 / 4;
-			break;
-		case BRICKED_SFX_BACK:
-			mixTone(pcm, total, 0.000f, 0.025f, 600.0f, 240.0f, 0.14f, 1);
-			mixTone(pcm, total, 0.008f, 0.050f, 523.25f, 523.25f, 0.11f, 1);
-			mixTone(pcm, total, 0.040f, 0.080f, 392.0f, 392.0f, 0.10f, 0);
-			total = 44100 / 7;
-			break;
-		case BRICKED_SFX_TOGGLE:
-			mixTone(pcm, total, 0.000f, 0.025f, 880.0f, 352.0f, 0.14f, 1);
-			mixTone(pcm, total, 0.010f, 0.045f, 1174.7f, 1174.7f, 0.10f, 0);
-			total = 44100 / 12;
-			break;
-		case BRICKED_SFX_BOOT:
-			mixTone(pcm, total, 0.020f, 0.080f, 1046.5f, 1046.5f, 0.14f, 1);
-			mixTone(pcm, total, 0.110f, 0.220f, 2093.0f, 2093.0f, 0.16f, 0);
-			mixTone(pcm, total, 0.130f, 0.200f, 1567.98f, 1567.98f, 0.10f, 1);
-			break;
-	}
+	if (!sfx_baked) bakeAllSFX();
+	if (!sfx_cache[sfx].pcm) return;
 	SDL_ClearQueuedAudio(sfx_dev);
-	SDL_QueueAudio(sfx_dev, pcm, (Uint32)(total * sizeof(int16_t)));
-	free(pcm);
+	SDL_QueueAudio(sfx_dev, sfx_cache[sfx].pcm, sfx_cache[sfx].bytes);
 }
 
 // ---------------------------------------------------------------------------
@@ -287,6 +313,7 @@ static const VwfGlyph* getGlyph(unsigned char ch) {
 	static const VwfGlyph g_lp = { 2, { " 1","1 ","1 ","1 ","1 ","1 "," 1", NULL } };
 	static const VwfGlyph g_rp = { 2, { "1 "," 1"," 1"," 1"," 1"," 1","1 ", NULL } };
 	static const VwfGlyph g_am = { 5, { " 110 ","10010"," 110 ","10101","10010","10010"," 1101", NULL } };
+	static const VwfGlyph g_pc = { 5, { "11001","11010","00100","01000","10011","00011","     ", NULL } };
 
 	switch (ch) {
 		case 'A': return &g_A; case 'B': return &g_B; case 'C': return &g_C; case 'D': return &g_D;
@@ -309,7 +336,7 @@ static const VwfGlyph* getGlyph(unsigned char ch) {
 		case ':': return &g_co; case '.': return &g_dt; case '*': return &g_md;
 		case '-': return &g_hy; case '/': return &g_sl; case '!': return &g_ex;
 		case '\'': return &g_ap; case '(': return &g_lp; case ')': return &g_rp;
-		case '&': return &g_am; case ',': return &g_dt;
+		case '&': return &g_am; case ',': return &g_dt; case '%': return &g_pc;
 		default: return &g_sp;
 	}
 }
@@ -446,6 +473,16 @@ static void drawMiniCartIcon(SDL_Surface* s, int x, int y, uint32_t shellCol, ui
 	fillRect(s, x + 2, y + 4, 5, 3, active ? 0xFFFFFF : 0xDCE2EA);
 }
 
+static void drawStarIcon(SDL_Surface* s, int x, int y, uint32_t col) {
+	// Crisp 7x7 golden pixel star
+	fillRect(s, x + 3, y,     1, 7, col);
+	fillRect(s, x,     y + 2, 7, 1, col);
+	fillRect(s, x + 1, y + 3, 5, 2, col);
+	fillRect(s, x + 1, y + 5, 2, 1, col);
+	fillRect(s, x + 4, y + 5, 2, 1, col);
+	fillRect(s, x + 3, y + 2, 1, 2, 0xFFF4A8);
+}
+
 static void drawSparkle(SDL_Surface* s, int cx, int cy, int sz) {
 	fillRect(s, cx - sz, cy, sz * 2 + 1, 1, 0xFFFFFF);
 	fillRect(s, cx, cy - sz, 1, sz * 2 + 1, 0xFFFFFF);
@@ -500,33 +537,43 @@ static uint32_t pickGameMood(const char* title, uint32_t* lightOut, uint32_t* sh
 static void clearArtCache(void) {
 	for (int i = 0; i < BRICKED_ART_CACHE; i++) {
 		if (art_cache[i].surf) { SDL_FreeSurface(art_cache[i].surf); art_cache[i].surf = NULL; }
-		art_cache[i].path[0] = '\0'; art_cache[i].used_tick = 0;
+		art_cache[i].path[0] = '\0'; art_cache[i].missing = 0; art_cache[i].used_tick = 0;
 	}
 }
 
+// Negative-miss caching eliminates SD card access() thrashing on missing box art
 static SDL_Surface* getCachedArt(const char* art_path) {
-	if (!art_path || !art_path[0] || !exists((char*)art_path)) return NULL;
+	if (!art_path || !art_path[0]) return NULL;
 	art_cache_clock++;
 	for (int i = 0; i < BRICKED_ART_CACHE; i++) {
-		if (art_cache[i].surf && strcmp(art_cache[i].path, art_path) == 0) {
+		if (art_cache[i].path[0] && strcmp(art_cache[i].path, art_path) == 0) {
 			art_cache[i].used_tick = art_cache_clock;
-			return art_cache[i].surf;
+			return art_cache[i].missing ? NULL : art_cache[i].surf;
 		}
 	}
 	int victim = 0; uint32_t oldest = UINT32_MAX;
 	for (int i = 0; i < BRICKED_ART_CACHE; i++) {
-		if (!art_cache[i].surf) { victim = i; break; }
+		if (!art_cache[i].path[0]) { victim = i; break; }
 		if (art_cache[i].used_tick < oldest) { oldest = art_cache[i].used_tick; victim = i; }
 	}
 	if (art_cache[victim].surf) { SDL_FreeSurface(art_cache[victim].surf); art_cache[victim].surf = NULL; }
-	SDL_Surface* raw = IMG_Load(art_path);
-	if (!raw) return NULL;
-	SDL_Surface* conv = gba_fb ? SDL_ConvertSurfaceFormat(raw, gba_fb->format->format, 0) : NULL;
-	if (conv) { SDL_FreeSurface(raw); raw = conv; }
 	strncpy(art_cache[victim].path, art_path, sizeof(art_cache[victim].path) - 1);
 	art_cache[victim].path[sizeof(art_cache[victim].path) - 1] = '\0';
-	art_cache[victim].surf = raw;
 	art_cache[victim].used_tick = art_cache_clock;
+
+	if (!exists((char*)art_path)) {
+		art_cache[victim].missing = 1;
+		return NULL;
+	}
+	SDL_Surface* raw = IMG_Load(art_path);
+	if (!raw) {
+		art_cache[victim].missing = 1;
+		return NULL;
+	}
+	SDL_Surface* conv = gba_fb ? SDL_ConvertSurfaceFormat(raw, gba_fb->format->format, 0) : NULL;
+	if (conv) { SDL_FreeSurface(raw); raw = conv; }
+	art_cache[victim].surf = raw;
+	art_cache[victim].missing = 0;
 	return raw;
 }
 
@@ -546,6 +593,65 @@ static void savePrefs(void) {
 	if (!f) return;
 	fprintf(f, "%d %d\n", (int)cur_theme, sfx_enabled ? 1 : 0);
 	fclose(f);
+}
+
+static void loadFavs(void) {
+	favs_count = 0;
+	FILE* f = fopen(BRICKED_FAVS_FILE, "r");
+	if (!f) return;
+	char line[256];
+	while (fgets(line, sizeof(line), f) && favs_count < BRICKED_MAX_FAVS) {
+		trimTrailingNewlines(line);
+		if (!line[0]) continue;
+		strncpy(favs_db[favs_count], line, sizeof(favs_db[0]) - 1);
+		favs_db[favs_count][sizeof(favs_db[0]) - 1] = '\0';
+		favs_count++;
+	}
+	fclose(f);
+}
+
+static void saveFavs(void) {
+	FILE* f = fopen(BRICKED_FAVS_FILE, "w");
+	if (!f) return;
+	for (int i = 0; i < favs_count; i++) {
+		if (favs_db[i][0]) fprintf(f, "%s\n", favs_db[i]);
+	}
+	fclose(f);
+}
+
+int BrickedUI_isFavorite(const char* rom_path) {
+	if (!rom_path || !rom_path[0]) return 0;
+	for (int i = 0; i < favs_count; i++)
+		if (strcmp(favs_db[i], rom_path) == 0) return 1;
+	return 0;
+}
+
+int BrickedUI_toggleFavorite(const char* rom_path) {
+	if (!rom_path || !rom_path[0]) return 0;
+	for (int i = 0; i < favs_count; i++) {
+		if (strcmp(favs_db[i], rom_path) == 0) {
+			for (int j = i; j < favs_count - 1; j++) strcpy(favs_db[j], favs_db[j + 1]);
+			favs_count--;
+			saveFavs();
+			BrickedUI_playSFX(BRICKED_SFX_BACK);
+			return 0;
+		}
+	}
+	if (favs_count < BRICKED_MAX_FAVS) {
+		strncpy(favs_db[favs_count], rom_path, sizeof(favs_db[0]) - 1);
+		favs_db[favs_count][sizeof(favs_db[0]) - 1] = '\0';
+		favs_count++;
+		saveFavs();
+		spawnSparks(194.0f, 55.0f, 0xF5C428, 10);
+		BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+		return 1;
+	}
+	return 0;
+}
+
+int BrickedUI_getFavoriteCount(void) { return favs_count; }
+const char* BrickedUI_getFavoritePath(int idx) {
+	return (idx >= 0 && idx < favs_count) ? favs_db[idx] : NULL;
 }
 
 static void loadStatusDB(void) {
@@ -578,17 +684,34 @@ static void saveStatusDB(void) {
 void BrickedUI_init(void) {
 	memset(art_cache, 0, sizeof(art_cache));
 	if (!gba_fb) gba_fb = SDL_CreateRGBSurfaceWithFormat(0, 240, 160, 32, SDL_PIXELFORMAT_ARGB8888);
+	bezel_drawn = 0;
+	bezel_last_target = NULL;
+	last_led_col = 0xFFFFFFFFu;
 	loadPrefs();
+	loadFavs();
 	loadStatusDB();
+	bakeAllSFX();
 }
 
 void BrickedUI_quit(void) {
 	BrickedUI_audioQuit();
+	for (int i = 0; i < BRICKED_SFX_COUNT; i++) {
+		if (sfx_cache[i].pcm) { free(sfx_cache[i].pcm); sfx_cache[i].pcm = NULL; }
+		sfx_cache[i].bytes = 0;
+	}
+	sfx_baked = 0;
 	savePrefs();
+	saveFavs();
 	saveStatusDB();
 	clearArtCache();
 	if (gba_fb) { SDL_FreeSurface(gba_fb); gba_fb = NULL; }
 	if (bezel_surf) { SDL_FreeSurface(bezel_surf); bezel_surf = NULL; }
+	bezel_tried = 0;
+	bezel_drawn = 0;
+}
+
+void BrickedUI_invalidateBezel(void) {
+	bezel_drawn = 0;
 }
 
 int  BrickedUI_getSfxEnabled(void) { return sfx_enabled; }
@@ -642,25 +765,30 @@ const char* BrickedUI_statusTagLabel(BrickedStatusTag tag) {
 }
 
 void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct) {
-	FILE* f = fopen("/sys/class/led_anim/effect_rgb_hex_lr", "w");
-	if (!f) return;
 	uint32_t col = accent_rgb;
 	if (battery_pct > 0 && battery_pct <= 15) col = 0xE86820;
 	else if (has_paused_game) col = THEMES[cur_theme].accent;
-	fprintf(f, "%06X\n", col & 0xFFFFFF);
+	col &= 0xFFFFFFu;
+	if (col == last_led_col) return; // throttled: only write sysfs when color actually changes
+	last_led_col = col;
+	FILE* f = fopen("/sys/class/led_anim/effect_rgb_hex_lr", "w");
+	if (!f) return;
+	fprintf(f, "%06X\n", col);
 	fclose(f);
 }
 
 void BrickedUI_onNavigate(int dir, int view_mode) {
 	gloss_sweep = 0.0f;
 	sparkle_tick = 15;
-	spawnSparks(view_mode == BRICKED_VIEW_SHELF ? (dir > 0 ? 158.0f : 82.0f) : 194.0f, 62.0f, THEMES[cur_theme].accent, 5);
+	spawnSparks(view_mode == BRICKED_VIEW_SHELF ? (dir > 0 ? 158.0f : 82.0f) : 194.0f, 58.0f, THEMES[cur_theme].accent, 5);
 	BrickedUI_playSFX(dir > 0 ? BRICKED_SFX_FLICK_NEXT : BRICKED_SFX_FLICK_PREV);
 }
 
 void BrickedUI_onViewSwitch(int selected) {
 	shelf_pos = (float)selected;
 	shelf_vel = 0.0f;
+	list_pos = (float)selected;
+	list_vel = 0.0f;
 	gloss_sweep = 0.0f;
 	sparkle_tick = 14;
 	BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
@@ -673,6 +801,7 @@ void BrickedUI_onSlotsOpen(void) {
 
 int BrickedUI_isAnimating(void) {
 	if (fabsf(shelf_vel) > 0.004f) return 1;
+	if (fabsf(list_vel) > 0.004f) return 1;
 	if (gloss_sweep < 1.0f) return 1;
 	if (sparkle_tick > 0 || spark_count > 0) return 1;
 	if (slots_slide < 0.99f) return 1;
@@ -708,44 +837,70 @@ static void drawHardwareBg(SDL_Surface* s, uint32_t mood, uint32_t moodLight, in
 	}
 }
 
-static void drawTopBar(SDL_Surface* s, const char* folder_title, int selected, int total, uint32_t mood, int battery_pct, int yOff) {
+static void drawTopBar(SDL_Surface* s, const char** tab_names, int tab_count, int active_tab,
+                       int selected, int total, uint32_t mood, int battery_pct, int yOff) {
 	const BrickedTheme* th = &THEMES[cur_theme];
 	int y = yOff;
 	fillRect(s, 0, y, 240, 17, th->bar);
 	fillRect(s, 0, y, 240, 1, 0xFFFFFF);
 	fillRect(s, 0, y + 16, 240, 1, th->barLine);
 
-	pxNotchedRect(s, 4, y + 4, 12, 9, 0x282C34); drawVWF(s, "L", 8, y + 5, 0xFFFFFF, 1);
-	pxNotchedRect(s, 126, y + 4, 12, 9, 0x282C34); drawVWF(s, "R", 130, y + 5, 0xFFFFFF, 1);
+	// L / R Header Tabs (GBA | Recent | Fav | Tools ...)
+	pxNotchedRect(s, 3, y + 4, 11, 9, 0x282C34); drawVWF(s, "L", 7, y + 5, 0xFFFFFF, 1);
+	int tx = 17;
+	int max_tx = 128;
+	if (tab_names && tab_count > 0) {
+		// Show active tab + next tabs fitting in header strip
+		for (int k = 0; k < tab_count && tx < max_tx - 16; k++) {
+			int ti = (active_tab + k) % tab_count;
+			const char* nm = (tab_names[ti] && tab_names[ti][0]) ? tab_names[ti] : "Tab";
+			int is_act = (k == 0);
+			int tw = measureVWF(nm, is_act);
+			if (k > 0 && tx + tw > max_tx) break;
+			if (is_act) {
+				drawVWFClipped(s, nm, tx, y + 5, max_tx - tx, mood, 1);
+				int uw = tw < (max_tx - tx) ? tw : (max_tx - tx);
+				fillRect(s, tx, y + 15, uw > 10 ? uw : 14, 2, mood);
+			} else {
+				drawVWFClipped(s, nm, tx, y + 5, max_tx - tx, th->muted, 0);
+			}
+			tx += tw + 7;
+		}
+	} else {
+		drawVWF(s, "BrickedUI", tx, y + 5, mood, 1);
+		fillRect(s, tx, y + 15, 42, 2, mood);
+	}
+	pxNotchedRect(s, 130, y + 4, 11, 9, 0x282C34); drawVWF(s, "R", 134, y + 5, 0xFFFFFF, 1);
 
-	char tab[32];
-	snprintf(tab, sizeof(tab), "%s", (folder_title && folder_title[0]) ? folder_title : "BrickedUI");
-	drawVWFClipped(s, tab, 20, y + 5, 102, mood, 1);
-	int uw = measureVWF(tab, 1); if (uw > 102) uw = 102;
-	fillRect(s, 20, y + 15, uw > 16 ? uw : 24, 2, mood);
-
-	char cnt[20];
+	// Compact item counter
+	char cnt[16];
 	snprintf(cnt, sizeof(cnt), "%d/%d", total > 0 ? (selected + 1) : 0, total);
-	drawVWFClipped(s, cnt, 141, y + 5, 36, th->muted, 0);
+	drawVWFClipped(s, cnt, 144, y + 5, 34, th->muted, 0);
 
-	fillRect(s, 174, y + 7, 3, 3, mood);
-	fillRect(s, 175, y + 5, 1, 1, mood); fillRect(s, 175, y + 11, 1, 1, mood);
-	fillRect(s, 172, y + 8, 1, 1, mood); fillRect(s, 178, y + 8, 1, 1, mood);
-
+	// Clock (HH:MM)
 	time_t now = time(NULL);
 	struct tm* lt = localtime(&now);
 	char clk[8] = "12:00";
 	if (lt) snprintf(clk, sizeof(clk), "%02d:%02d", lt->tm_hour, lt->tm_min);
-	drawVWF(s, clk, 184, y + 5, th->ink, 0);
+	drawVWF(s, clk, 179, y + 5, th->ink, 0);
 
-	fillRect(s, 218, y + 5, 15, 7, 0x282C34);
-	fillRect(s, 233, y + 7, 2, 3, 0x282C34);
-	fillRect(s, 219, y + 6, 13, 5, th->bar);
-	int bars = (battery_pct > 66) ? 3 : ((battery_pct > 33) ? 2 : 1);
-	uint32_t bcol = (battery_pct > 0 && battery_pct <= 15) ? 0xE86820 : th->accent;
-	if (bars >= 1) fillRect(s, 220, y + 7, 3, 3, bcol);
-	if (bars >= 2) fillRect(s, 224, y + 7, 3, 3, bcol);
-	if (bars >= 3) fillRect(s, 228, y + 7, 3, 3, bcol);
+	// Actual Battery Percentage + mini icon
+	int bp = battery_pct;
+	if (bp < 0) bp = 0;
+	if (bp > 100) bp = 100;
+	char bstr[8];
+	snprintf(bstr, sizeof(bstr), "%d%%", bp);
+	uint32_t bcol = (bp <= 15) ? 0xE86820 : th->accent;
+	int bw = measureVWF(bstr, 0);
+	drawVWF(s, bstr, 224 - bw, y + 5, bp <= 15 ? 0xE86820 : th->ink, 0);
+
+	fillRect(s, 226, y + 5, 10, 7, 0x282C34);
+	fillRect(s, 236, y + 7, 2, 3, 0x282C34);
+	fillRect(s, 227, y + 6, 8, 5, th->bar);
+	int fillW = (bp * 6 + 50) / 100;
+	if (fillW < 1 && bp > 0) fillW = 1;
+	if (fillW > 6) fillW = 6;
+	fillRect(s, 228, y + 7, fillW, 3, bcol);
 }
 
 static void drawBottomBar(SDL_Surface* s, const char* keys[], const char* labels[], int count, uint32_t menuCol, int yOff) {
@@ -753,20 +908,20 @@ static void drawBottomBar(SDL_Surface* s, const char* keys[], const char* labels
 	int y = 146 + yOff;
 	fillRect(s, 0, y, 240, 14, th->bar);
 	fillRect(s, 0, y, 240, 1, th->barLine);
-	int x = 5;
+	int x = 4;
 	for (int i = 0; i < count; i++) {
 		const char* key = keys[i], *lbl = labels[i];
 		int isMenu = (strcmp(key, "MENU") == 0);
 		int isPill = ((int)strlen(key) > 1);
-		int kw = measureVWF(key, 1) + (isPill ? 6 : 5);
+		int kw = measureVWF(key, 1) + (isPill ? 5 : 4);
 		uint32_t bg = isMenu ? menuCol : (isPill ? 0x323844 : 0x1C2026);
 		uint32_t hi = isMenu ? 0x8EF5C0 : (isPill ? 0x586070 : 0x3A404C);
 		pxNotchedRect(s, x, y + 3, kw, 9, bg);
 		fillRect(s, x + 2, y + 3, kw - 4, 1, hi);
-		drawVWF(s, key, x + 3, y + 4, 0xFFFFFF, 1);
-		x += kw + 3;
+		drawVWF(s, key, x + 2, y + 4, 0xFFFFFF, 1);
+		x += kw + 2;
 		drawVWF(s, lbl, x, y + 4, th->ink, 0);
-		x += measureVWF(lbl, 0) + 7;
+		x += measureVWF(lbl, 0) + 6;
 	}
 }
 
@@ -809,7 +964,7 @@ static void drawGameMedia240(SDL_Surface* s, int cx, int cy, int size,
 		}
 		// Diagonal glossy sheen sweep across active hero art
 		if (isHero && gloss_sweep < 1.0f && iw > 20) {
-			gloss_sweep += 0.055f;
+			gloss_sweep += 0.06f;
 			if (gloss_sweep > 1.0f) gloss_sweep = 1.0f;
 			int sweepX = ix - iw + (int)(gloss_sweep * iw * 2.4f);
 			for (int r = 0; r < ih; r += 2) {
@@ -819,6 +974,9 @@ static void drawGameMedia240(SDL_Surface* s, int cx, int cy, int size,
 				if (s1 > s0) blendRect(s, s0, iy + r, s1 - s0, 2, 0xFFFFFF, 108);
 			}
 		}
+	}
+	if (isHero && item && !item->is_dir && BrickedUI_isFavorite(item->path)) {
+		drawStarIcon(s, x + w - 10, y + 3, 0xF5B818);
 	}
 	if (isHero && sparkle_tick > 0) {
 		sparkle_tick--;
@@ -969,81 +1127,135 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Fast 4x Integer AGB-001 Reflective TFT Pixel-Grid Blit + One-Time Bezel Draw
+// ---------------------------------------------------------------------------
 static void present240x160(SDL_Surface* target) {
 	if (!target || !gba_fb) return;
-	SDL_FillRect(target, NULL, rgb24(target, 0x121315));
+
+	// Draw matte-black bezel + GBA logo ONCE per target surface (zero per-frame 786k alpha blend!)
+	if (!bezel_drawn || bezel_last_target != target) {
+		SDL_FillRect(target, NULL, rgb24(target, 0x121315));
+		if (!bezel_tried) {
+			bezel_tried = 1;
+			char bz_path[512];
+			snprintf(bz_path, sizeof(bz_path), "%s/Overlays/GBA/brickedui_gba_hammer.png", SDCARD_PATH);
+			if (exists(bz_path)) {
+				SDL_Surface* raw = IMG_Load(bz_path);
+				if (raw) {
+					bezel_surf = SDL_ConvertSurfaceFormat(raw, target->format->format, 0);
+					SDL_FreeSurface(raw);
+					if (bezel_surf) SDL_SetSurfaceBlendMode(bezel_surf, SDL_BLENDMODE_BLEND);
+				}
+			}
+		}
+		if (bezel_surf && target->w == 1024 && target->h == 768) {
+			SDL_BlitSurface(bezel_surf, NULL, target, NULL);
+		}
+		bezel_drawn = 1;
+		bezel_last_target = target;
+	}
+
+	// Fast 4x integer AGB-001 reflective TFT LCD pixel-grid blit for 1024x768 (32-bit)
+	if (target->w == 1024 && target->h == 768 && target->format->BytesPerPixel == 4 && gba_fb->format->BytesPerPixel == 4) {
+		const uint32_t* src_px = (const uint32_t*)gba_fb->pixels;
+		int src_pitch = gba_fb->pitch / 4;
+		uint32_t* dst_px = (uint32_t*)target->pixels;
+		int dst_pitch = target->pitch / 4;
+
+		for (int sy = 0; sy < 160; sy++) {
+			const uint32_t* srow = src_px + sy * src_pitch;
+			int dy0 = 32 + sy * 4;
+			uint32_t* d0 = dst_px + (dy0 + 0) * dst_pitch + 32;
+			uint32_t* d1 = dst_px + (dy0 + 1) * dst_pitch + 32;
+			uint32_t* d2 = dst_px + (dy0 + 2) * dst_pitch + 32;
+			uint32_t* d3 = dst_px + (dy0 + 3) * dst_pitch + 32;
+
+			for (int sx = 0; sx < 240; sx++) {
+				uint32_t p = srow[sx];
+				uint32_t r = (p >> 16) & 0xFF;
+				uint32_t g = (p >> 8) & 0xFF;
+				uint32_t b = p & 0xFF;
+
+				// Subtle warm reflective AGB-001 TFT color cast + RGB subpixel triad
+				uint32_t r0 = r;
+				uint32_t g0 = (g * 252) >> 8;
+				uint32_t b0 = (b * 242) >> 8;
+
+				// Columns 0, 1, 2: gentle R/G/B subpixel emphasis; Column 3 & Row 3: 88% LCD grid gap
+				uint32_t c_r = 0xFF000000u | (r0 << 16) | (((g0 * 244) >> 8) << 8) | ((b0 * 240) >> 8);
+				uint32_t c_g = 0xFF000000u | (((r0 * 244) >> 8) << 16) | (g0 << 8) | ((b0 * 244) >> 8);
+				uint32_t c_b = 0xFF000000u | (((r0 * 240) >> 8) << 16) | (((g0 * 244) >> 8) << 8) | b0;
+				uint32_t c_gap = 0xFF000000u | (((r0 * 224) >> 8) << 16) | (((g0 * 224) >> 8) << 8) | ((b0 * 222) >> 8);
+				uint32_t c_gap2 = 0xFF000000u | (((r0 * 208) >> 8) << 16) | (((g0 * 208) >> 8) << 8) | ((b0 * 206) >> 8);
+
+				int dx = sx * 4;
+				d0[dx] = c_r;   d0[dx + 1] = c_g;   d0[dx + 2] = c_b;   d0[dx + 3] = c_gap;
+				d1[dx] = c_r;   d1[dx + 1] = c_g;   d1[dx + 2] = c_b;   d1[dx + 3] = c_gap;
+				d2[dx] = c_r;   d2[dx + 1] = c_g;   d2[dx + 2] = c_b;   d2[dx + 3] = c_gap;
+				d3[dx] = c_gap; d3[dx + 1] = c_gap; d3[dx + 2] = c_gap; d3[dx + 3] = c_gap2;
+			}
+		}
+		return;
+	}
+
+	// Fallback for non-1024x768 displays
 	int scale = target->w / 240;
 	if (target->h / 160 < scale) scale = target->h / 160;
 	if (scale < 1) scale = 1;
 	int dw = 240 * scale, dh = 160 * scale;
-	int dx = (target->w == 1024 && target->h == 768) ? 32 : (target->w - dw) / 2;
-	int dy = (target->w == 1024 && target->h == 768) ? 32 : (target->h - dh) / 2;
-
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
-	SDL_Rect dst = { dx, dy, dw, dh };
+	SDL_Rect dst = { (target->w - dw) / 2, (target->h - dh) / 2, dw, dh };
 	SDL_BlitScaled(gba_fb, NULL, target, &dst);
-
-	if (!bezel_tried) {
-		bezel_tried = 1;
-		char bz_path[512];
-		snprintf(bz_path, sizeof(bz_path), "%s/Overlays/GBA/brickedui_gba_hammer.png", SDCARD_PATH);
-		if (exists(bz_path)) {
-			SDL_Surface* raw = IMG_Load(bz_path);
-			if (raw) {
-				bezel_surf = SDL_ConvertSurfaceFormat(raw, target->format->format, 0);
-				SDL_FreeSurface(raw);
-				if (bezel_surf) SDL_SetSurfaceBlendMode(bezel_surf, SDL_BLENDMODE_BLEND);
-			}
-		}
-	}
-	if (bezel_surf && target->w == 1024 && target->h == 768) {
-		SDL_BlitSurface(bezel_surf, NULL, target, NULL);
-	}
 }
 
 // ---------------------------------------------------------------------------
-// Blocking 60Hz tactile Launch & Shrink/Resume Animations (matches demo v6.5)
+// Crisp Tactile Game Launch Animation (Zero fake loading bar — ~290 ms snap!)
 // ---------------------------------------------------------------------------
 void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
                               int cart_mode, int slot_num) {
+	(void)slot_num;
 	if (!target || !gba_fb || !item) return;
 	uint32_t shellCol = 0x464A52, lipCol = 0x626874;
 	uint32_t mood = pickGameMood(item->title, NULL, &shellCol, &lipCol);
 	BrickedUI_playSFX(BRICKED_SFX_LAUNCH);
 
-	for (int t = 1; t <= 42; t++) {
-		if (t <= 14) {
-			float p = (float)t / 14.0f, ep = easeOutBack(p);
-			fillRect(gba_fb, 0, 0, 240, 160, THEMES[cur_theme].bg);
-			int sz = 74 + (int)(ep * 34.0f);
-			drawGameMedia240(gba_fb, 120, 74, sz, item, 1, cart_mode, mood, shellCol, lipCol);
-			if (t > 6) blendRect(gba_fb, 0, 0, 240, 160, 0xFFFFFF, (uint8_t)((t - 6) * 18));
-		} else if (t <= 34) {
-			float p = (float)(t - 14) / 20.0f;
-			fillRect(gba_fb, 0, 0, 240, 160, 0x14171C);
-			fillRect(gba_fb, 0, 0, 240, 2, mood);
-			fillRect(gba_fb, 0, 158, 240, 2, mood);
-			int bounceY = 52 - (int)(fabsf(sinf(p * (float)M_PI * 2.2f)) * 10.0f);
-			drawMiniCartIcon(gba_fb, 115, bounceY, shellCol, lipCol, 1);
-			char txt[64];
-			if (slot_num >= 0) snprintf(txt, sizeof(txt), "Resuming Slot %d", slot_num + 1);
-			else snprintf(txt, sizeof(txt), "%s", item->title ? item->title : "Launching");
-			drawVWFClipped(gba_fb, txt, (240 - MIN(measureVWF(txt, 1), 210)) / 2, 70, 210, 0xFFFFFF, 1);
-			fillRect(gba_fb, 60, 86, 120, 5, 0x282E38);
-			int bw = (int)(120.0f * (p * 1.15f > 1.0f ? 1.0f : p * 1.15f));
-			fillRect(gba_fb, 60, 86, bw, 5, mood);
-			if (t <= 18) blendRect(gba_fb, 0, 0, 240, 160, 0xFFFFFF, (uint8_t)((18 - t) * 32));
+	SDL_Surface* bg_snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
+
+	// 18 frames @ 60Hz (~290ms): micro-press recoil -> cart drop / box zoom -> LCD power-on flash
+	for (int t = 1; t <= 18; t++) {
+		if (bg_snap) SDL_BlitSurface(bg_snap, NULL, gba_fb, NULL);
+		if (t <= 4) {
+			// Tactile micro-press recoil
+			float p = (float)t / 4.0f;
+			int drop = (int)(p * 4.0f);
+			blendRect(gba_fb, 0, 0, 240, 160, 0x101318, (uint8_t)(p * 64.0f));
+			drawGameMedia240(gba_fb, 120, 74 + drop, 72 - drop, item, 1, cart_mode, mood, shellCol, lipCol);
+		} else if (t <= 12) {
+			// Cartridge snaps into slot OR Box Art zooms forward to fill LCD
+			float p = (float)(t - 4) / 8.0f;
+			float e = p * p * (3.0f - 2.0f * p);
+			blendRect(gba_fb, 0, 0, 240, 160, 0x101318, (uint8_t)(64.0f + e * 140.0f));
+			if (cart_mode) {
+				int cy = 78 + (int)(e * 96.0f);
+				int sz = 68 + (int)(e * 24.0f);
+				drawGameMedia240(gba_fb, 120, cy, sz, item, 1, 1, mood, shellCol, lipCol);
+			} else {
+				int sz = 68 + (int)(e * 110.0f);
+				drawGameMedia240(gba_fb, 120, 76, sz, item, 1, 0, mood, shellCol, lipCol);
+			}
 		} else {
-			fillRect(gba_fb, 0, 0, 240, 160, 0x0A0C10);
-			float p = (float)(t - 34) / 8.0f;
-			int bar = (int)((1.0f - p) * 80.0f);
-			fillRect(gba_fb, 0, 0, 240, bar, 0x14171C);
-			fillRect(gba_fb, 0, 160 - bar, 240, bar, 0x14171C);
+			// Quick GBA reflective LCD power-on flash straight into emulator
+			float p = (float)(t - 12) / 6.0f;
+			fillRect(gba_fb, 0, 0, 240, 160, 0x0C0F14);
+			uint8_t a = (uint8_t)((1.0f - p) * 210.0f);
+			blendRect(gba_fb, 0, 0, 240, 160, 0xE8F4EC, a);
 		}
 		present240x160(target);
 		GFX_flip(target);
-		SDL_Delay(16);
+		SDL_Delay(14);
 	}
+	if (bg_snap) SDL_FreeSurface(bg_snap);
 }
 
 void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
@@ -1056,9 +1268,9 @@ void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
 	int dw = (view_mode == BRICKED_VIEW_LIST) ? 63  : 48;
 	int dh = (view_mode == BRICKED_VIEW_LIST) ? 42  : 32;
 
-	SDL_Surface* bg_snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
-	for (int f = 1; f <= 20; f++) {
-		float animT = (float)f / 20.0f;
+	SDL_Surface* bg_snap = expanding ? SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0) : NULL;
+	for (int f = 1; f <= 16; f++) {
+		float animT = (float)f / 16.0f;
 		int rx, ry, rw, rh;
 		if (expanding) {
 			if (animT < 0.18f) {
@@ -1078,24 +1290,27 @@ void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
 			if (rh < 8)  rh = 8;
 		}
 		if (bg_snap) SDL_BlitSurface(bg_snap, NULL, gba_fb, NULL);
+		else fillRect(gba_fb, 0, 0, 240, 160, th->bg);
 		fillRect(gba_fb, rx - 2, ry - 2, rw + 4, rh + 4, 0x1C2026);
 		fillRect(gba_fb, rx - 1, ry - 1, rw + 2, rh + 2, th->accent);
 		SDL_Rect dst = { rx, ry, rw, rh };
 		SDL_BlitScaled(paused_shot, NULL, gba_fb, &dst);
 		present240x160(target);
 		GFX_flip(target);
-		SDL_Delay(16);
+		SDL_Delay(14);
 	}
 	if (bg_snap) SDL_FreeSurface(bg_snap);
 	if (!expanding) spawnSparks((float)(dx + dw / 2), (float)(dy + dh / 2), th->accent, 8);
 }
 
 // ---------------------------------------------------------------------------
-// Main 240x160 Hammer Metal Home Renderer (Shelf + List + Slots + Settings Hub)
+// Main 240x160 Hammer Metal Home Renderer (List + Shelf + L/R Header Tabs)
 // ---------------------------------------------------------------------------
 void BrickedUI_renderHome(SDL_Surface* target,
                           BrickedViewMode view_mode,
-                          const char* folder_title,
+                          const char** tab_names,
+                          int tab_count,
+                          int active_tab,
                           const BrickedShelfItem* items,
                           int total,
                           int selected,
@@ -1112,7 +1327,10 @@ void BrickedUI_renderHome(SDL_Surface* target,
 	if (!gba_fb) return;
 	anim_tick++;
 
-	if (last_selected_seen < 0 || total <= 0) { shelf_pos = (float)selected; shelf_vel = 0.0f; }
+	if (last_selected_seen < 0 || total <= 0) {
+		shelf_pos = (float)selected; shelf_vel = 0.0f;
+		list_pos = (float)selected; list_vel = 0.0f;
+	}
 	last_selected_seen = selected;
 
 	const BrickedTheme* th = &THEMES[cur_theme];
@@ -1121,23 +1339,21 @@ void BrickedUI_renderHome(SDL_Surface* target,
 	uint32_t mood = pickGameMood(cur ? cur->title : NULL, &moodLight, &shellCol, &lipCol);
 
 	if (view_mode == BRICKED_VIEW_SHELF) {
-		// Exact shortest-path spring carousel physics from brickedui_demo_v5_hammer.html
 		if (total > 0) {
 			float diff = (float)selected - shelf_pos;
 			if (total > 2) {
 				while (diff >  (float)total * 0.5f) diff -= (float)total;
 				while (diff < -(float)total * 0.5f) diff += (float)total;
 			}
-			shelf_vel = (shelf_vel + diff * 0.26f) * 0.62f;
+			shelf_vel = (shelf_vel + diff * 0.28f) * 0.60f;
 			shelf_pos = fmodf(shelf_pos + shelf_vel + (float)total, (float)total);
 			if (fabsf(diff) < 0.004f && fabsf(shelf_vel) < 0.004f) { shelf_pos = (float)selected; shelf_vel = 0.0f; }
 		}
 
 		drawHardwareBg(gba_fb, mood, moodLight, 1);
-		drawTopBar(gba_fb, folder_title, selected, total, mood, battery_pct, 0);
+		drawTopBar(gba_fb, tab_names, tab_count, active_tab, selected, total, mood, battery_pct, 0);
 
 		if (total > 0 && items) {
-			// Draw visible cards back-to-front (rel -2..+2)
 			int vis_idx[5]; float vis_rel[5]; int vis_n = 0;
 			for (int d = -2; d <= 2; d++) {
 				int idx = (selected + d + total * 4) % total;
@@ -1151,7 +1367,6 @@ void BrickedUI_renderHome(SDL_Surface* target,
 				}
 				if (fabsf(rel) <= 2.1f) { vis_idx[vis_n] = idx; vis_rel[vis_n] = rel; vis_n++; }
 			}
-			// Sort by |rel| descending so center hero draws on top
 			for (int a = 0; a < vis_n; a++)
 				for (int b = a + 1; b < vis_n; b++)
 					if (fabsf(vis_rel[b]) > fabsf(vis_rel[a])) {
@@ -1173,23 +1388,30 @@ void BrickedUI_renderHome(SDL_Surface* target,
 
 			if (paused_shot) {
 				drawVWFClipped(gba_fb, cur->title, 8, 114, 170, th->ink, 1);
-				const char* sub = cur->is_dir ? "Folder * A: Open" : (cart_mode ? "Cartridge * X: Box * Y: Slots" : "Box Art * X: Cart * Y: Slots");
+				const char* sub = cur->is_dir ? "Folder * A: Open" : (cart_mode ? "Cart * X: Box * R2: Fav" : "Box * X: Cart * R2: Fav");
 				drawVWFClipped(gba_fb, sub, 8, 126, 170, th->muted, 0);
 				int dc = total > 12 ? 12 : total, da = total > 12 ? (selected * 12) / total : selected;
 				for (int i = 0; i < dc; i++) fillRect(gba_fb, 8 + i * 8, 138, i == da ? 6 : 3, 2, i == da ? mood : th->barLine);
 			} else {
 				drawDisplayTitle(gba_fb, cur->title, 120, 114, 0xFFFFFF, th->ink, mood);
-				const char* sub = cur->is_dir ? "Folder * Press A to Open" : (cart_mode ? "GBA Cartridge * X: Box * Y: Slots" : "Box Art * X: Cart * Y: Slots");
+				const char* sub = cur->is_dir ? "Folder * Press A to Open" : (cart_mode ? "Cartridge * X: Box * R2: Fav" : "Box Art * X: Cart * R2: Fav");
 				drawVWF(gba_fb, sub, (240 - measureVWF(sub, 0)) / 2, 127, th->muted, 0);
 				int dc = total > 12 ? 12 : total, da = total > 12 ? (selected * 12) / total : selected;
 				int span = dc * 8 - 3, dx0 = (240 - span) / 2;
 				for (int i = 0; i < dc; i++) fillRect(gba_fb, dx0 + i * 8, 138, i == da ? 6 : 3, 2, i == da ? mood : th->barLine);
 			}
 		} else {
-			drawVWF(gba_fb, "Empty folder", 92, 76, th->muted, 1);
+			drawVWF(gba_fb, "No items yet", 88, 76, th->muted, 1);
 		}
 	} else {
-		// Exact Hammer Metal Split List View
+		// Spring-interpolated Hammer Metal Split List View
+		if (total > 0) {
+			float diff = (float)selected - list_pos;
+			list_vel = (list_vel + diff * 0.30f) * 0.56f;
+			list_pos += list_vel;
+			if (fabsf(diff) < 0.005f && fabsf(list_vel) < 0.005f) { list_pos = (float)selected; list_vel = 0.0f; }
+		}
+
 		drawHardwareBg(gba_fb, mood, moodLight, 0);
 		if (cur) {
 			fillRect(gba_fb, 148, 17, 92, 129, moodLight);
@@ -1201,20 +1423,29 @@ void BrickedUI_renderHome(SDL_Surface* target,
 			fillRect(gba_fb, 147, 17, 1, 129, th->ink);
 			fillRect(gba_fb, 148, 17, 1, 129, 0xFFFFFF);
 		}
-		drawTopBar(gba_fb, folder_title, selected, total, mood, battery_pct, 0);
+		drawTopBar(gba_fb, tab_names, tab_count, active_tab, selected, total, mood, battery_pct, 0);
 
 		if (total > 0 && items) {
-			int visible = 5, start = selected - 2;
-			if (start < 0) start = 0;
-			if (start + visible > total) start = total - visible;
-			if (start < 0) start = 0;
-			int end = start + visible; if (end > total) end = total;
+			// Smooth spring-scrolled camera window around list_pos
+			float cam = list_pos - 2.0f;
+			if (cam < 0.0f) cam = 0.0f;
+			if (total > 5 && cam > (float)(total - 5)) cam = (float)(total - 5);
+			int i0 = (int)floorf(cam) - 1;
+			if (i0 < 0) i0 = 0;
+			int i1 = i0 + 7;
+			if (i1 > total) i1 = total;
 			int bounce = (anim_tick / 14) % 2;
 
-			int ry = 20;
-			for (int i = start; i < end; i++) {
+			for (int i = i0; i < i1; i++) {
 				int active = (i == selected);
+				float rel = (float)i - cam;
+				// Active row expands to 26px; rows below shift +7px
+				int extra = (i > selected) ? 7 : 0;
+				int ry = 20 + (int)(rel * 21.0f) + extra;
+				if (ry < 12 || ry > 142) continue;
+
 				uint32_t iSh = 0x464A52, iLp = 0x626874, iMd = pickGameMood(items[i].title, NULL, &iSh, &iLp);
+				int isFav = (!items[i].is_dir && BrickedUI_isFavorite(items[i].path));
 				if (active) {
 					pxNotchedRect(gba_fb, 6, ry + 2, 134, 26, th->shadow);
 					drawSculptedFrame(gba_fb, 5, ry, 134, 26, iMd, 0xFFFFFF, 0xFFFFFF, 0xC4CCD6);
@@ -1223,37 +1454,46 @@ void BrickedUI_renderHome(SDL_Surface* target,
 					fillRect(gba_fb, ax, ry + 6, 1, 7, iMd); fillRect(gba_fb, ax + 1, ry + 7, 1, 5, iMd);
 					fillRect(gba_fb, ax + 2, ry + 8, 1, 3, iMd); fillRect(gba_fb, ax + 3, ry + 9, 1, 1, iMd);
 					drawMiniCartIcon(gba_fb, 18, ry + 5, iSh, iLp, 1);
-					drawVWFClipped(gba_fb, items[i].title, 30, ry + 4, 96, th->ink, 1);
+					drawVWFClipped(gba_fb, items[i].title, 30, ry + 4, isFav ? 92 : 98, th->ink, 1);
 					drawVWFClipped(gba_fb, items[i].is_dir ? "Folder" : "Game Boy Advance", 30, ry + 15, 96, th->muted, 0);
-					fillRect(gba_fb, 131, ry + 5, 4, 4, th->accent);
-					ry += 28;
+					if (isFav) drawStarIcon(gba_fb, 128, ry + 4, 0xF5B818);
+					else fillRect(gba_fb, 131, ry + 5, 4, 4, th->accent);
 				} else {
 					pxNotchedRect(gba_fb, 6, ry, 132, 18, th->floor);
 					fillRect(gba_fb, 8, ry, 128, 1, 0xFFFFFF);
 					drawMiniCartIcon(gba_fb, 10, ry + 5, iSh, iLp, 0);
-					drawVWFClipped(gba_fb, items[i].title, 23, ry + 6, 106, th->ink, 0);
-					ry += 21;
+					drawVWFClipped(gba_fb, items[i].title, 23, ry + 6, isFav ? 100 : 108, th->ink, 0);
+					if (isFav) drawStarIcon(gba_fb, 127, ry + 5, 0xF5B818);
 				}
 			}
+
+			// Re-mask top/bottom bar edges cleanly over scrolling list
+			drawTopBar(gba_fb, tab_names, tab_count, active_tab, selected, total, mood, battery_pct, 0);
+
+			// Smooth scrollbar
 			fillRect(gba_fb, 142, 21, 3, 121, th->barLine);
 			int thumbH = (total > 1) ? (121 / total) : 121; if (thumbH < 18) thumbH = 18;
-			int thumbY = 21 + ((total > 1) ? ((selected * (121 - thumbH)) / (total - 1)) : 0);
+			float frac = (total > 1) ? (list_pos / (float)(total - 1)) : 0.0f;
+			if (frac < 0.0f) frac = 0.0f;
+			if (frac > 1.0f) frac = 1.0f;
+			int thumbY = 21 + (int)(frac * (float)(121 - thumbH));
 			fillRect(gba_fb, 141, thumbY, 5, thumbH, th->ink);
 			fillRect(gba_fb, 142, thumbY + 1, 3, thumbH - 2, mood);
 
+			int pop = (sparkle_tick > 10) ? 2 : 0;
 			if (paused_shot) {
-				drawGameMedia240(gba_fb, 194, 50, 60, cur, 1, cart_mode, mood, shellCol, lipCol);
+				drawGameMedia240(gba_fb, 194, 50, 60 + pop, cur, 1, cart_mode, mood, shellCol, lipCol);
 			} else {
-				drawGameMedia240(gba_fb, 194, 55, 66, cur, 1, cart_mode, mood, shellCol, lipCol);
+				drawGameMedia240(gba_fb, 194, 55, 66 + pop, cur, 1, cart_mode, mood, shellCol, lipCol);
 				drawSculptedFrame(gba_fb, 153, 94, 82, 48, th->ink, 0xF2F5F8, 0xFFFFFF, 0xB8C0CA);
 				drawVWF(gba_fb, "VIEW", 158, 98, th->muted, 1);
 				drawVWF(gba_fb, cart_mode ? "CART" : "BOX", 204, 98, th->ink, 1);
-				drawVWF(gba_fb, "SLOTS", 158, 110, th->muted, 0);
-				drawVWF(gba_fb, "Y: 1-8", 196, 110, mood, 1);
-				drawVWFClipped(gba_fb, cur->is_dir ? "A: Open Folder" : "START: Hub", 158, 126, 72, th->muted, 0);
+				drawVWF(gba_fb, "FAV", 158, 110, th->muted, 0);
+				drawVWF(gba_fb, (cur && !cur->is_dir && BrickedUI_isFavorite(cur->path)) ? "YES" : "R2", 204, 110, mood, 1);
+				drawVWFClipped(gba_fb, "MENU: Settings", 158, 126, 72, th->muted, 0);
 			}
 		} else {
-			drawVWF(gba_fb, "Empty folder", 34, 76, th->muted, 1);
+			drawVWF(gba_fb, "No items yet", 34, 76, th->muted, 1);
 		}
 	}
 
@@ -1286,7 +1526,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
 }
 
 // ---------------------------------------------------------------------------
-// 240x160 Hammer Metal In-Game Pause Menu (matches brickedui_demo_v5_hammer.html)
+// 240x160 Hammer Metal In-Game Pause Menu (4x AGB-001 LCD scaled inside bezel)
 // ---------------------------------------------------------------------------
 void BrickedUI_renderPauseMenu(SDL_Surface* target,
                                SDL_Surface* game_frame,
@@ -1310,7 +1550,6 @@ void BrickedUI_renderPauseMenu(SDL_Surface* target,
 	uint32_t mood = pickGameMood(rom_title, NULL, NULL, NULL);
 	float ep = easeOutBack(slide_t);
 
-	// Live game frame pulled back slightly behind frosted dark vignette
 	int pad = (int)(slide_t * 7.0f);
 	fillRect(gba_fb, 0, 0, 240, 160, 0x101216);
 	if (game_frame) {
@@ -1320,7 +1559,6 @@ void BrickedUI_renderPauseMenu(SDL_Surface* target,
 	}
 	blendRect(gba_fb, 0, 0, 240, 160, 0x0E1116, (uint8_t)(slide_t * 184.0f));
 
-	// Sculpted notched Hammer Metal Pause Card
 	int x = 10, y = 8 + (int)((1.0f - ep) * 110.0f), w = 220, h = 134;
 	drawSculptedFrame(gba_fb, x, y, w, h, mood, th->bar, 0xFFFFFF, th->floorLine);
 	fillRect(gba_fb, x + 2, y + 2, w - 4, 13, mood);
@@ -1328,7 +1566,6 @@ void BrickedUI_renderPauseMenu(SDL_Surface* target,
 	snprintf(hdr, sizeof(hdr), "%s * Pause Menu", (rom_title && rom_title[0]) ? rom_title : "Game");
 	drawVWFClipped(gba_fb, hdr, x + 7, y + 5, 204, 0xFFFFFF, 1);
 
-	// Left column: Menu options
 	int stride = (item_count > 6) ? 14 : 18;
 	for (int i = 0; i < item_count; i++) {
 		int ry = y + 20 + i * stride;
@@ -1341,7 +1578,6 @@ void BrickedUI_renderPauseMenu(SDL_Surface* target,
 		}
 	}
 
-	// Right column: Live 3:2 Save Slot Thumbnail + pagination dots
 	int px = x + 148, py = y + 20, pw = 66, ph = 44;
 	char slhdr[24];
 	snprintf(slhdr, sizeof(slhdr), "SLOT %d/%d", slot_idx + 1, slot_count > 0 ? slot_count : 8);

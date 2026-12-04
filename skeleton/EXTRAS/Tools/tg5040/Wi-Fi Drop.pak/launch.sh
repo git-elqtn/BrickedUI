@@ -4,12 +4,15 @@
 
 SDCARD_PATH="${SDCARD_PATH:-/mnt/SDCARD}"
 ROMS_DIR="$SDCARD_PATH/Roms"
+SHOW2="$SDCARD_PATH/.system/tg5040/bin/show2.elf"
+LOGO="$SDCARD_PATH/.system/res/logo.png"
 PORT=8080
 IP="$(ip -4 addr show wlan0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)"
 [ -z "$IP" ] && IP="trimui-brick.local"
 
-if command -v show.elf >/dev/null 2>&1; then
-    show.elf "Wi-Fi Drop: http://$IP:$PORT (Press B to Stop)" &
+SHOW_PID=""
+if [ -x "$SHOW2" ]; then
+    "$SHOW2" --mode=daemon --image="$LOGO" --bgcolor=0x14171C --fontcolor=0xFFFFFF --text="Wi-Fi Drop: http://$IP:$PORT  (Power to Reboot/Exit)" >/dev/null 2>&1 &
     SHOW_PID=$!
 fi
 
@@ -58,4 +61,5 @@ http.server.HTTPServer(('0.0.0.0', port), Handler).serve_forever()
 PYEOF
 
 [ -n "$SHOW_PID" ] && kill "$SHOW_PID" 2>/dev/null
+killall -9 show2.elf 2>/dev/null
 exit 0

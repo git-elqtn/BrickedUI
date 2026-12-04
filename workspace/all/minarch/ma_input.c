@@ -42,13 +42,14 @@ void input_poll_callback(void) {
 	}
 	if (PAD_isPressed(BTN_MENU) && !ignore_menu && !menu_hold_triggered) {
 		if (SDL_GetTicks() - menu_press_ms >= BRICKED_MENU_HOLD_MS) {
+			extern int bricked_shrink_exit;
 			menu_hold_triggered = 1;
 			ignore_menu = 1;
+			bricked_shrink_exit = 1;
 			newScreenshot = 1;
 			quit = 1;
 			Menu_saveState();
 			putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
-			GFX_clear(screen);
 		}
 	}
 

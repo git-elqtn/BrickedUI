@@ -4,10 +4,10 @@
 #include <stdint.h>
 #include "sdl.h"
 
-// BrickedUI v6.5 Hammer Metal 240x160 Pixel-Art Frontend
-// Full 60fps spring animations, 4 shell themes, 11 synthesized SDL2 UI SFX,
-// Shelf + Split List views, GBA Cartridge mode, 3:2 Save States drawer,
-// 4-tab Settings Hub (Display | Scrape | Wi-Fi | BT), and 4x GBA Bezel.
+// BrickedUI v7.0 Hammer Metal 240x160 Pixel-Art Frontend
+// Locked 60fps spring animations (List + Shelf), 4x integer AGB-001 reflective
+// LCD pixel-grid blit, 4 shell themes, pre-baked SDL2 UI SFX, Favorites,
+// L/R Header Tabs, 3:2 Save States drawer, 4-tab Settings Hub, and GBA Bezel.
 
 typedef enum {
 	BRICKED_VIEW_LIST = 0,
@@ -34,7 +34,8 @@ typedef enum {
 	BRICKED_SFX_QUIT,
 	BRICKED_SFX_BACK,
 	BRICKED_SFX_TOGGLE,
-	BRICKED_SFX_BOOT
+	BRICKED_SFX_BOOT,
+	BRICKED_SFX_COUNT
 } BrickedSfxId;
 
 typedef enum {
@@ -65,8 +66,9 @@ typedef struct {
 void BrickedUI_init(void);
 void BrickedUI_quit(void);
 void BrickedUI_audioQuit(void);
+void BrickedUI_invalidateBezel(void);
 
-// Synthesized UI SFX (SDL2 audio queue, cleanly closed before game launch)
+// Pre-baked synthesized UI SFX (zero per-press math/allocs)
 void BrickedUI_playSFX(BrickedSfxId sfx);
 int  BrickedUI_getSfxEnabled(void);
 void BrickedUI_setSfxEnabled(int enabled);
@@ -76,15 +78,21 @@ BrickedThemeId BrickedUI_getTheme(void);
 void BrickedUI_cycleTheme(void);
 const char* BrickedUI_getThemeName(BrickedThemeId id);
 
+// Persistent Favorites (bricked_favorites.txt)
+int  BrickedUI_isFavorite(const char* rom_path);
+int  BrickedUI_toggleFavorite(const char* rom_path);
+int  BrickedUI_getFavoriteCount(void);
+const char* BrickedUI_getFavoritePath(int idx);
+
 // Persistent per-game status tags (Playing / Beaten / Backlog)
 BrickedStatusTag BrickedUI_getStatusTag(const char* rom_path);
 BrickedStatusTag BrickedUI_cycleStatusTag(const char* rom_path);
 const char* BrickedUI_statusTagLabel(BrickedStatusTag tag);
 
-// TrimUI Brick Hammer hardware RGB LED sync (safe no-op on desktop)
+// TrimUI Brick Hammer hardware RGB LED sync (throttled on change)
 void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct);
 
-// 60fps animation triggers & state
+// 60fps animation triggers & state (List + Shelf spring physics)
 void BrickedUI_onNavigate(int dir, int view_mode);
 void BrickedUI_onViewSwitch(int selected);
 void BrickedUI_onSlotsOpen(void);
@@ -96,11 +104,14 @@ void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
 void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
                               BrickedViewMode view_mode, int expanding);
 
-// Renders the exact 240x160 Hammer Metal UI (Shelf or List + optional Save States
-// or 4-tab Settings Hub) at exact 4x (960x640) inside the 1024x768 GBA bezel.
+// Renders the exact 240x160 Hammer Metal UI (List or Shelf + L/R Header Tabs
+// + optional Save States or 4-tab Settings Hub) at exact 4x (960x640) with
+// AGB-001 reflective LCD pixel-grid shading inside the 1024x768 GBA bezel.
 void BrickedUI_renderHome(SDL_Surface* target,
                           BrickedViewMode view_mode,
-                          const char* folder_title,
+                          const char** tab_names,
+                          int tab_count,
+                          int active_tab,
                           const BrickedShelfItem* items,
                           int total,
                           int selected,
@@ -113,7 +124,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
                           BrickedSettingsState* cfg,
                           int battery_pct);
 
-// Renders the 240x160 Hammer Metal In-Game Pause Menu (4x scaled inside GBA bezel)
+// Renders the 240x160 Hammer Metal In-Game Pause Menu (4x LCD scaled inside GBA bezel)
 void BrickedUI_renderPauseMenu(SDL_Surface* target,
                                SDL_Surface* game_frame,
                                const char* rom_title,

@@ -388,7 +388,6 @@ error:
 	if (state_file) fclose(state_file);
 #endif
 
-	sync();
 	fast_forward = was_ff;
 	return success;
 }
