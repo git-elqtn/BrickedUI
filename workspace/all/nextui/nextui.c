@@ -483,6 +483,7 @@ static int bricked_slot_idx = 0;
 static int bricked_resume_slot = -1;
 static uint32_t bricked_select_press_ms = 0;
 static int bricked_select_hold_fired = 0;
+static BrickedSettingsState bricked_cfg = {0};
 #define BRICKED_MENU_HOLD_MS 350
 
 
@@ -1245,11 +1246,7 @@ static int autoResume(void) {
 }
 
 static void openPak(char* path) {
-	// NOTE: escapeSingleQuotes() modifies the passed string
-	// so we need to save the path before we call that
-	// if (prefixMatch(ROMS_PATH, path)) {
-	// 	addRecent(path);
-	// }
+	BrickedUI_audioQuit();
 	saveLast(path);
 
 	char cmd[256];
@@ -1347,6 +1344,7 @@ static void openRom(char* path, char* last) {
 	char emu_path[256];
 	getEmuPath(emu_name, emu_path);
 
+	BrickedUI_audioQuit();
 	// NOTE: escapeSingleQuotes() modifies the passed string
 	// so we need to save the path before we call that
 	addRecent(recent_path, recent_alias); // yiiikes
@@ -2599,10 +2597,8 @@ int main (int argc, char *argv[]) {
 				if (now - bricked_menu_press_ms >= BRICKED_MENU_HOLD_MS) {
 					// BrickedUI: Long-press MENU zooms pinned PAUSED game back to full screen and resumes
 					bricked_menu_hold_fired = 1;
-					if (bricked_suspended_surf && CFG_getMenuTransitions()) {
-						SDL_Rect card, shot;
-						getBrickedDockRect(&card, &shot);
-						GFX_animateSurface(bricked_suspended_surf, shot.x, shot.y, 0, 0, screen->w, screen->h, 140, 255, 255, LAYER_THUMBNAIL);
+					if (bricked_suspended_surf) {
+						BrickedUI_playShrinkAnim(screen, bricked_suspended_surf, bricked_view_mode, 1);
 					}
 					readyResumePath(bricked_suspended_rom, ENTRY_ROM);
 					should_resume = can_resume;
@@ -2611,23 +2607,96 @@ int main (int argc, char *argv[]) {
 					dirty = 1;
 				}
 			}
-			if (bricked_slots_open) {
+			if (bricked_cfg.open) {
+				int max_rows = (bricked_cfg.tab == 0) ? 5 : ((bricked_cfg.tab == 1) ? 1 : 2);
+				if (PAD_justPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
+					bricked_cfg.tab = (bricked_cfg.tab + 3) % 4;
+					bricked_cfg.idx = 0;
+					BrickedUI_playSFX(BRICKED_SFX_TAB);
+					dirty = 1;
+				}
+				else if (PAD_justPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) {
+					bricked_cfg.tab = (bricked_cfg.tab + 1) % 4;
+					bricked_cfg.idx = 0;
+					BrickedUI_playSFX(BRICKED_SFX_TAB);
+					dirty = 1;
+				}
+				else if (PAD_justRepeated(BTN_UP)) {
+					bricked_cfg.idx = (bricked_cfg.idx + max_rows - 1) % max_rows;
+					BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV);
+					dirty = 1;
+				}
+				else if (PAD_justRepeated(BTN_DOWN)) {
+					bricked_cfg.idx = (bricked_cfg.idx + 1) % max_rows;
+					BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT);
+					dirty = 1;
+				}
+				else if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_START)) {
+					bricked_cfg.open = 0;
+					BrickedUI_playSFX(BRICKED_SFX_BACK);
+					dirty = 1;
+				}
+				else if (PAD_justPressed(BTN_A) || PAD_justPressed(BTN_LEFT) || PAD_justPressed(BTN_RIGHT)) {
+					int is_a = PAD_justPressed(BTN_A);
+					if (bricked_cfg.tab == 0) {
+						if (bricked_cfg.idx == 0) { BrickedUI_cycleTheme(); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+						else if (bricked_cfg.idx == 1) { BrickedUI_setSfxEnabled(!BrickedUI_getSfxEnabled()); if (BrickedUI_getSfxEnabled()) BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+						else if (bricked_cfg.idx == 2) { bricked_view_mode = (bricked_view_mode == BRICKED_VIEW_SHELF) ? BRICKED_VIEW_LIST : BRICKED_VIEW_SHELF; BrickedUI_onViewSwitch(top->selected); }
+						else if (bricked_cfg.idx == 3) { bricked_cart_mode = !bricked_cart_mode; BrickedUI_playSFX(BRICKED_SFX_FLIP); }
+						else if (bricked_cfg.idx == 4 && is_a) {
+							Entry* pak = entryFromPakName("Settings");
+							if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+						}
+					}
+					else if (bricked_cfg.tab == 1 && is_a) {
+						Entry* pak = entryFromPakName("Scan & Scrape");
+						if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+					}
+					else if (bricked_cfg.tab == 2) {
+						if (bricked_cfg.idx == 0 && WIFI_supported()) { WIFI_enable(!WIFI_enabled()); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+						else if (bricked_cfg.idx == 1 && is_a) {
+							Entry* pak = entryFromPakName("Wi-Fi Drop");
+							if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+						}
+					}
+					else if (bricked_cfg.tab == 3) {
+						if (bricked_cfg.idx == 0 && BT_supported()) { BT_enable(!BT_enabled()); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+						else if (bricked_cfg.idx == 1 && is_a) {
+							Entry* pak = entryFromPakName("Settings");
+							if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+						}
+					}
+					dirty = 1;
+				}
+			}
+			else if (bricked_slots_open) {
 				if (PAD_justRepeated(BTN_UP) || PAD_justRepeated(BTN_LEFT)) {
 					bricked_slot_idx = (bricked_slot_idx + 7) % 8;
+					BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV);
 					dirty = 1;
 				}
 				else if (PAD_justRepeated(BTN_DOWN) || PAD_justRepeated(BTN_RIGHT)) {
 					bricked_slot_idx = (bricked_slot_idx + 1) % 8;
+					BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT);
 					dirty = 1;
 				}
 				else if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_Y)) {
 					bricked_slots_open = 0;
+					BrickedUI_playSFX(BRICKED_SFX_BACK);
 					dirty = 1;
 				}
 				else if (PAD_justPressed(BTN_A) && total > 0) {
 					Entry* slot_entry = top->entries->items[top->selected];
 					bricked_resume_slot = bricked_slot_idx;
 					bricked_slots_open = 0;
+					if (slot_entry->type == ENTRY_ROM) {
+						char ap[512] = {0}, pc[512];
+						strncpy(pc, slot_entry->path, sizeof(pc) - 1); pc[sizeof(pc) - 1] = '\0';
+						char* sl = strrchr(pc, '/');
+						if (sl) { *sl = '\0'; char st[256]; strncpy(st, sl + 1, sizeof(st) - 1); st[sizeof(st) - 1] = '\0'; char* dt = strrchr(st, '.'); if (dt) *dt = '\0'; snprintf(ap, sizeof(ap), "%s/.media/%s.png", pc, st); }
+						BrickedShelfItem li = { slot_entry->name, slot_entry->path, ap, 0 };
+						BrickedUI_playLaunchAnim(screen, &li, bricked_cart_mode, bricked_resume_slot);
+					}
 					Entry_open(slot_entry);
 					dirty = 1;
 				}
@@ -2641,15 +2710,24 @@ int main (int argc, char *argv[]) {
 					bricked_select_hold_fired = 1;
 					currentScreen = SCREEN_GAMESWITCHER;
 					switcher_selected = 0;
+					BrickedUI_playSFX(BRICKED_SFX_TAB);
 					dirty = 1;
 				}
-				if (!bricked_menu_hold_fired && PAD_tappedMenu(now)) {
+				if (PAD_justPressed(BTN_START)) {
+					// BrickedUI: START opens 240x160 4-tab Settings Hub (Display | Scrape | Wi-Fi | BT)
+					bricked_cfg.open = 1;
+					bricked_cfg.slide = 0.0f;
+					BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+					dirty = 1;
+				}
+				else if (!bricked_menu_hold_fired && PAD_tappedMenu(now)) {
 					// Tap MENU always opens Quick Menu / Settings
 					currentScreen = SCREEN_QUICKMENU;
 					qm_col = 0;
 					qm_row = 0;
 					qm_shift = 0;
 					qm_slot = 0;
+					BrickedUI_playSFX(BRICKED_SFX_PAUSE_OPEN);
 					dirty = 1;
 					folderbgchanged = 1;
 					if (!HAS_POWER_BUTTON && !simple_mode) PWR_enableSleep();
@@ -2657,6 +2735,7 @@ int main (int argc, char *argv[]) {
 				else if (!bricked_select_hold_fired && PAD_tappedSelect(now)) {
 					// Tap SELECT toggles Hammer Shelf <-> List View (Hold SELECT opens Game Switcher)
 					bricked_view_mode = (bricked_view_mode == BRICKED_VIEW_SHELF) ? BRICKED_VIEW_LIST : BRICKED_VIEW_SHELF;
+					BrickedUI_onViewSwitch(top->selected);
 					GFX_clearLayers(LAYER_ALL);
 					folderbgchanged = 1;
 					thumbchanged = 1;
@@ -2773,7 +2852,9 @@ int main (int argc, char *argv[]) {
 				}
 
 				if (selected!=top->selected) {
+					int nav_dir = ((selected > top->selected && !(top->selected == 0 && selected == total - 1)) || (top->selected == total - 1 && selected == 0)) ? 1 : -1;
 					top->selected = selected;
+					BrickedUI_onNavigate(nav_dir, bricked_view_mode);
 					dirty = 1;
 				}
 
@@ -2786,18 +2867,33 @@ int main (int argc, char *argv[]) {
 					// BrickedUI: Y opens 3:2 Screenshot Save States Drawer
 					bricked_slots_open = 1;
 					bricked_slot_idx = 0;
+					BrickedUI_onSlotsOpen();
 					dirty = 1;
 				}
 				else if (PAD_justPressed(BTN_X)) {
 					// BrickedUI: X toggles Box Art <-> Physical GBA Cartridge in both Shelf & List views
 					bricked_cart_mode = !bricked_cart_mode;
+					BrickedUI_playSFX(BRICKED_SFX_FLIP);
 					dirty = 1;
 				}
 				else if (total>0 && entry && PAD_justPressed(BTN_A)) {
+					if (entry->type == ENTRY_ROM) {
+						char ap[512] = {0}, pc[512];
+						strncpy(pc, entry->path, sizeof(pc) - 1); pc[sizeof(pc) - 1] = '\0';
+						char* sl = strrchr(pc, '/');
+						if (sl) { *sl = '\0'; char st[256]; strncpy(st, sl + 1, sizeof(st) - 1); st[sizeof(st) - 1] = '\0'; char* dt = strrchr(st, '.'); if (dt) *dt = '\0'; snprintf(ap, sizeof(ap), "%s/.media/%s.png", pc, st); }
+						BrickedShelfItem li = { entry->name, entry->path, ap, 0 };
+						BrickedUI_playLaunchAnim(screen, &li, bricked_cart_mode, -1);
+					} else if (entry->type == ENTRY_DIR) {
+						BrickedUI_playSFX(BRICKED_SFX_TAB);
+					} else {
+						BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+					}
 					Entry_open(entry);
 					if(entry->type == ENTRY_DIR) {
 						animationdirection = ANIM_NONE;
 						total = top->entries->count;
+						BrickedUI_onViewSwitch(top->selected);
 					}
 					dirty = 1;
 
@@ -2805,6 +2901,8 @@ int main (int argc, char *argv[]) {
 				}
 				else if (PAD_justPressed(BTN_B) && stack->count>1) {
 					closeDirectory();
+					BrickedUI_playSFX(BRICKED_SFX_BACK);
+					BrickedUI_onViewSwitch(top->selected);
 					animationdirection = ANIM_NONE;
 					total = top->entries->count;
 					dirty = 1;
@@ -2812,6 +2910,10 @@ int main (int argc, char *argv[]) {
 					if (total>0) readyResume(top->entries->items[top->selected]);
 				}
 			}
+		}
+
+		if (currentScreen == SCREEN_GAMELIST && !startgame && (BrickedUI_isAnimating() || (bricked_cfg.open && bricked_cfg.slide < 0.99f))) {
+			dirty = 1;
 		}
 
 		if(dirty) {
@@ -3180,16 +3282,17 @@ int main (int argc, char *argv[]) {
 				}
 				int is_chg = 0, bat_pct = 100;
 				PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
+				bricked_cfg.wifi_on = WIFI_enabled();
+				bricked_cfg.bt_on = BT_enabled();
+				bricked_cfg.bt_connected = PLAT_btIsConnected();
 				BrickedUI_renderHome(screen, bricked_view_mode, top->name, shelf_items, total, top->selected,
-				                     bricked_cart_mode, bricked_suspended_surf, NULL,
-				                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, bat_pct);
+				                     bricked_cart_mode, bricked_suspended_surf,
+				                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, &bricked_cfg, bat_pct);
 				free(shelf_items);
 				free(art_paths);
 				BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', bat_pct);
-				if (bricked_just_shrunk && bricked_suspended_surf && CFG_getMenuTransitions()) {
-					SDL_Rect card, shot;
-					getBrickedDockRect(&card, &shot);
-					GFX_animateSurface(bricked_suspended_surf, 0, 0, shot.x, shot.y, shot.w, shot.h, 160, 255, 255, LAYER_THUMBNAIL);
+				if (bricked_just_shrunk && bricked_suspended_surf) {
+					BrickedUI_playShrinkAnim(screen, bricked_suspended_surf, bricked_view_mode, 0);
 					bricked_just_shrunk = 0;
 				}
 				if (show_setting && !GetHDMI()) {

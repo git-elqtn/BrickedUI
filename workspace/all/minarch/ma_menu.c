@@ -22,6 +22,7 @@
 #include "ma_video.h"
 #include "ma_frontend_opts.h"
 #include "ma_menu.h"
+#include "brickedui_theme.h"
 
 ///////////////////////////////
 
@@ -113,7 +114,7 @@ void MSG_quit(void) {
 
 ///////////////////////////////////////
 
-#define MENU_ITEM_COUNT 5
+#define MENU_ITEM_COUNT 6
 #define MENU_SLOT_COUNT 8
 
 enum {
@@ -121,6 +122,7 @@ enum {
 	ITEM_SAVE,
 	ITEM_LOAD,
 	ITEM_OPTS,
+	ITEM_SHRINK,
 	ITEM_QUIT,
 };
 
@@ -158,11 +160,12 @@ static struct {
 	.preview_exists = 0,
 	
 	.items = {
-		[ITEM_CONT] = "Continue",
-		[ITEM_SAVE] = "Save",
-		[ITEM_LOAD] = "Load",
+		[ITEM_CONT] = "Resume Game",
+		[ITEM_SAVE] = "Save State",
+		[ITEM_LOAD] = "Load State",
 		[ITEM_OPTS] = "Options",
-		[ITEM_QUIT] = "Quit",
+		[ITEM_SHRINK] = "Shrink to Home",
+		[ITEM_QUIT] = "Quit Game",
 	}
 };
 
@@ -179,10 +182,11 @@ void Menu_init(void) {
 	sprintf(menu.minui_dir, SHARED_USERDATA_PATH "/.minui/%s", emu_name);
 	mkdir(menu.minui_dir, 0755);
 
+	BrickedUI_init();
 	// always sanitized/outer name, to keep main UI from having to inspect archives
 	sprintf(menu.slot_path, "%s/%s.txt", menu.minui_dir, game.name);
 	
-	if (simple_mode) menu.items[ITEM_OPTS] = "Reset";
+	if (simple_mode) menu.items[ITEM_OPTS] = "Reset Game";
 	
 	if (game.m3u_path[0]) {
 		char* tmp;
@@ -219,6 +223,7 @@ void Menu_init(void) {
 	}
 }
 void Menu_quit(void) {
+	BrickedUI_quit();
 	SDL_FreeSurface(menu.overlay);
 }
 void Menu_beforeSleep() {
@@ -1819,13 +1824,14 @@ void Menu_loop(void) {
 		
 	int selected = 0; // resets every launch
 	Menu_initState();
+	Menu_updateState();
 	
 	int status = STATUS_CONT; // TODO: no longer used?
 	int show_setting = 0;
 	int dirty = 1;
-	int ignore_menu = 0;
-	int menu_start = 0;
-	SDL_Surface* preview = SDL_CreateRGBSurface(SDL_SWSURFACE,DEVICE_WIDTH/2,DEVICE_HEIGHT/2,32,RGBA_MASK_8888); // TODO: retain until changed?
+	float pause_slide = 0.0f;
+	SDL_Surface* slot_shot = NULL;
+	int loaded_slot = -1;
 
 	//set vid.blit to null for menu drawing no need for blitrender drawing
 	GFX_clearShaders();
@@ -1853,9 +1859,11 @@ void Menu_loop(void) {
 				dirty = 1;
 				sprintf(disc_name, "Disc %i", menu.disc+1);
 			}
-			else if (selected==ITEM_SAVE || selected==ITEM_LOAD) {
+			else {
 				menu.slot -= 1;
 				if (menu.slot<0) menu.slot += MENU_SLOT_COUNT;
+				Menu_updateState();
+				loaded_slot = -1;
 				dirty = 1;
 			}
 		}
@@ -1866,15 +1874,13 @@ void Menu_loop(void) {
 				dirty = 1;
 				sprintf(disc_name, "Disc %i", menu.disc+1);
 			}
-			else if (selected==ITEM_SAVE || selected==ITEM_LOAD) {
+			else {
 				menu.slot += 1;
 				if (menu.slot>=MENU_SLOT_COUNT) menu.slot -= MENU_SLOT_COUNT;
+				Menu_updateState();
+				loaded_slot = -1;
 				dirty = 1;
 			}
-		}
-		
-		if (dirty && (selected==ITEM_SAVE || selected==ITEM_LOAD)) {
-			Menu_updateState();
 		}
 		
 		if (PAD_justPressed(BTN_B) || (BTN_WAKE!=BTN_MENU && PAD_tappedMenu(now))) {
@@ -1931,149 +1937,66 @@ void Menu_loop(void) {
 					}
 				}
 				break;
-				case ITEM_QUIT:
+				case ITEM_SHRINK: {
+					// BrickedUI: Save current slot + screenshot and pin live dock on Home
+					newScreenshot = 0;
+					Menu_saveState();
+					putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
 					status = STATUS_QUIT;
 					show_menu = 0;
-					quit = 1; // TODO: tmp?
+					quit = 1;
+				}
+				break;
+				case ITEM_QUIT:
+					unlink(BRICKED_SUSPENDED_PATH);
+					status = STATUS_QUIT;
+					show_menu = 0;
+					quit = 1;
 				break;
 			}
 			if (!show_menu) break;
 		}
 
+		if (pause_slide < 1.0f) {
+			pause_slide += 0.09f;
+			if (pause_slide > 1.0f) pause_slide = 1.0f;
+			dirty = 1;
+		}
+
 		PWR_update(&dirty, &show_setting, Menu_beforeSleep, Menu_afterSleep);
 		if(dirty) {
-			GFX_clear(screen);
-
-			GFX_drawOnLayer(menu.bitmap,0,0,DEVICE_WIDTH,DEVICE_HEIGHT,0.4f,1,0);
-			
-
-			int ox, oy;
-			int ow = GFX_blitHardwareGroup(screen, show_setting);
-			int max_width = screen->w - SCALE1(PADDING * 2) - ow;
-			
-			char display_name[256];
-			int text_width = GFX_truncateText(font.large, rom_name, display_name, max_width, SCALE1(BUTTON_PADDING*2));
-			max_width = MIN(max_width, text_width);
-
-			SDL_Surface* text;
-			text = TTF_RenderUTF8_Blended(font.large, display_name, uintToColour(THEME_COLOR6_255));
-			GFX_blitPillLight(ASSET_WHITE_PILL, screen, &(SDL_Rect){
-				SCALE1(PADDING),
-				SCALE1(PADDING),
-				max_width,
-				SCALE1(PILL_SIZE)
-			});
-			SDL_BlitSurface(text, &(SDL_Rect){
-				0,
-				0,
-				max_width-SCALE1(BUTTON_PADDING*2),
-				text->h
-			}, screen, &(SDL_Rect){
-				SCALE1(PADDING+BUTTON_PADDING),
-				SCALE1(PADDING+4)
-			});
-			SDL_FreeSurface(text);
-			
-			if (show_setting && !GetHDMI()) GFX_blitHardwareHints(screen, show_setting);
-			else GFX_blitButtonGroup((char*[]){ BTN_SLEEP==BTN_POWER?"POWER":"MENU","SLEEP", NULL }, 0, screen, 0);
-			GFX_blitButtonGroup((char*[]){ "B","BACK", "A","OKAY", NULL }, 1, screen, 1);
-			
-			// list
-			oy = (((DEVICE_HEIGHT / FIXED_SCALE) - PADDING * 2) - (MENU_ITEM_COUNT * PILL_SIZE)) / 2;
-			for (int i=0; i<MENU_ITEM_COUNT; i++) {
-				char* item = menu.items[i];
-				SDL_Color text_color = COLOR_WHITE;
-				
-				if (i==selected) {
-					text_color = uintToColour(THEME_COLOR5_255);
-
-					// disc change
-					if (menu.total_discs>1 && i==ITEM_CONT) {				
-						GFX_blitPillDark(ASSET_WHITE_PILL, screen, &(SDL_Rect){
-							SCALE1(PADDING),
-							SCALE1(oy + PADDING),
-							screen->w - SCALE1(PADDING * 2),
-							SCALE1(PILL_SIZE)
-						});
-						text = TTF_RenderUTF8_Blended(font.large, disc_name, text_color);
-						SDL_BlitSurface(text, NULL, screen, &(SDL_Rect){
-							screen->w - SCALE1(PADDING + BUTTON_PADDING) - text->w,
-							SCALE1(oy + PADDING + 4)
-						});
-						SDL_FreeSurface(text);
-					}
-					
-					TTF_SizeUTF8(font.large, item, &ow, NULL);
-					ow += SCALE1(BUTTON_PADDING*2);
-					
-					// pill
-					GFX_blitPillDark(ASSET_WHITE_PILL, screen, &(SDL_Rect){
-						SCALE1(PADDING),
-						SCALE1(oy + PADDING + (i * PILL_SIZE)),
-						ow,
-						SCALE1(PILL_SIZE)
-					});
-				}
-			
-				
-				// text
-				text = TTF_RenderUTF8_Blended(font.large, item, text_color);
-				SDL_BlitSurface(text, NULL, screen, &(SDL_Rect){
-					SCALE1(PADDING + BUTTON_PADDING),
-					SCALE1(oy + PADDING + (i * PILL_SIZE) + 4)
-				});
-				SDL_FreeSurface(text);
-			}
-			
-			// slot preview
-			if (selected==ITEM_SAVE || selected==ITEM_LOAD) {
-				#define WINDOW_RADIUS 4 // TODO: this logic belongs in blitRect?
-				#define PAGINATION_HEIGHT 6
-				// unscaled
-				int hw = DEVICE_WIDTH / 2;
-				int hh = DEVICE_HEIGHT / 2;
-				int pw = hw + SCALE1(WINDOW_RADIUS*2);
-				int ph = hh + SCALE1(WINDOW_RADIUS*2 + PAGINATION_HEIGHT + WINDOW_RADIUS);
-				ox = DEVICE_WIDTH - pw - SCALE1(PADDING);
-				oy = (DEVICE_HEIGHT - ph) / 2;
-				
-				// window
-				GFX_blitRect(ASSET_STATE_BG, screen, &(SDL_Rect){ox,oy,pw,ph});
-				ox += SCALE1(WINDOW_RADIUS);
-				oy += SCALE1(WINDOW_RADIUS);
-				
-				if (menu.preview_exists) { // has save, has preview
-					// lotta memory churn here
+			if (loaded_slot != menu.slot) {
+				if (slot_shot) { SDL_FreeSurface(slot_shot); slot_shot = NULL; }
+				if (menu.preview_exists) {
 					SDL_Surface* bmp = IMG_Load(menu.bmp_path);
-					SDL_Surface* raw_preview = SDL_ConvertSurfaceFormat(bmp, screen->format->format,0);
-					if (raw_preview) {
-						SDL_FreeSurface(bmp); 
-						bmp = raw_preview; 
+					if (bmp) {
+						slot_shot = SDL_ConvertSurfaceFormat(bmp, screen->format->format, 0);
+						SDL_FreeSurface(bmp);
 					}
-					// LOG_info("raw_preview %ix%i\n", raw_preview->w,raw_preview->h);
-					SDL_Rect preview_rect = {ox,oy,hw,hh};
-					SDL_FillRect(screen, &preview_rect, SDL_MapRGBA(screen->format,0,0,0,255));
-					SDL_BlitScaled(bmp,NULL,preview,NULL);
-					SDL_BlitSurface(preview, NULL, screen, &(SDL_Rect){ox,oy});
-					SDL_FreeSurface(bmp);
 				}
-				else {
-					SDL_Rect preview_rect = {ox,oy,hw,hh};
-					SDL_FillRect(screen, &preview_rect, SDL_MapRGBA(screen->format,0,0,0,255));
-					if (menu.save_exists) GFX_blitMessage(font.large, "No Preview", screen, &preview_rect);
-					else GFX_blitMessage(font.large, "Empty Slot", screen, &preview_rect);
-				}
-				
-				// pagination
-				ox += (pw-SCALE1(15*MENU_SLOT_COUNT))/2;
-				oy += hh+SCALE1(WINDOW_RADIUS);
-				for (int i=0; i<MENU_SLOT_COUNT; i++) {
-					if (i==menu.slot)GFX_blitAsset(ASSET_PAGE, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15),oy});
-					else GFX_blitAsset(ASSET_DOT, NULL, screen, &(SDL_Rect){ox+SCALE1(i*15)+4,oy+SCALE1(2)});
-				}
+				loaded_slot = menu.slot;
+			}
+			GFX_clear(screen);
+			char slot_badge[8];
+			snprintf(slot_badge, sizeof(slot_badge), "S%d", menu.slot + 1);
+			const char* labels[MENU_ITEM_COUNT] = {
+				menu.items[ITEM_CONT], menu.items[ITEM_SAVE], menu.items[ITEM_LOAD],
+				menu.items[ITEM_OPTS], menu.items[ITEM_SHRINK], menu.items[ITEM_QUIT]
+			};
+			const char* badges[MENU_ITEM_COUNT] = {
+				(menu.total_discs > 1) ? disc_name : NULL,
+				slot_badge, slot_badge, NULL, NULL, NULL
+			};
+			BrickedUI_renderPauseMenu(screen, menu.bitmap, rom_name,
+			                          labels, badges, MENU_ITEM_COUNT, selected,
+			                          menu.slot, MENU_SLOT_COUNT, slot_shot, menu.save_exists,
+			                          pause_slide);
+			if (show_setting && !GetHDMI()) {
+				GFX_blitHardwareGroup(screen, show_setting);
+				GFX_blitHardwareHints(screen, show_setting);
 			}
 			GFX_flip(screen);
-			dirty=0;
+			dirty = (pause_slide < 1.0f) ? 1 : 0;
 		} else {
 			// please dont flip cause it will cause current_fps dip and audio is weird first seconds
 			GFX_delay();
@@ -2081,7 +2004,7 @@ void Menu_loop(void) {
 		hdmimon();
 	}
 	
-	SDL_FreeSurface(preview);
+	if (slot_shot) SDL_FreeSurface(slot_shot);
 	if(menu.bitmap) SDL_FreeSurface(menu.bitmap);
 	PAD_reset();
 
