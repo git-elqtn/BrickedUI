@@ -469,13 +469,20 @@ static char slot_path[256];
 static char preview_path[256];
 static int animationdirection = 0;
 
-// BrickedUI: pinned PAUSED live screenshot dock & Hold-MENU shrink/resume state
+// BrickedUI: Hammer Metal Shelf/List frontend, Save States drawer & Hold-MENU dock state
 static char bricked_suspended_rom[256] = {0};
 static char bricked_suspended_shot[256] = {0};
 static SDL_Surface* bricked_suspended_surf = NULL;
 static int bricked_just_shrunk = 0;
 static uint32_t bricked_menu_press_ms = 0;
 static int bricked_menu_hold_fired = 0;
+static BrickedViewMode bricked_view_mode = BRICKED_VIEW_SHELF;
+static int bricked_cart_mode = 0;
+static int bricked_slots_open = 0;
+static int bricked_slot_idx = 0;
+static int bricked_resume_slot = -1;
+static uint32_t bricked_select_press_ms = 0;
+static int bricked_select_hold_fired = 0;
 #define BRICKED_MENU_HOLD_MS 350
 
 static void readyResumePath(char* rom_path, int type);
@@ -1365,7 +1372,12 @@ static void openRom(char* path, char* last) {
 	char emu_name[256];
 	getEmuName(sd_path, emu_name);
 
-	if (should_resume) {
+	if (bricked_resume_slot >= 0) {
+		putInt(RESUME_SLOT_PATH, bricked_resume_slot);
+		bricked_resume_slot = -1;
+		should_resume = 0;
+	}
+	else if (should_resume) {
 		char slot[16];
 		getFile(slot_path, slot, 16);
 		putFile(RESUME_SLOT_PATH, slot);
@@ -2598,147 +2610,211 @@ int main (int argc, char *argv[]) {
 					dirty = 1;
 				}
 			}
-			if (!bricked_menu_hold_fired && PAD_tappedMenu(now)) {
-				// Tap MENU always opens Quick Menu / Settings
-				currentScreen = SCREEN_QUICKMENU;
-				qm_col = 0;
-				qm_row = 0;
-				qm_shift = 0;
-				qm_slot = 0;
-				dirty = 1;
-				folderbgchanged = 1; // The background painting code is a clusterfuck, just force a repaint here
-				if (!HAS_POWER_BUTTON && !simple_mode) PWR_enableSleep();
+			if (bricked_slots_open) {
+				if (PAD_justRepeated(BTN_UP) || PAD_justRepeated(BTN_LEFT)) {
+					bricked_slot_idx = (bricked_slot_idx + 7) % 8;
+					dirty = 1;
+				}
+				else if (PAD_justRepeated(BTN_DOWN) || PAD_justRepeated(BTN_RIGHT)) {
+					bricked_slot_idx = (bricked_slot_idx + 1) % 8;
+					dirty = 1;
+				}
+				else if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_Y)) {
+					bricked_slots_open = 0;
+					dirty = 1;
+				}
+				else if (PAD_justPressed(BTN_A) && total > 0) {
+					Entry* slot_entry = top->entries->items[top->selected];
+					bricked_resume_slot = bricked_slot_idx;
+					bricked_slots_open = 0;
+					Entry_open(slot_entry);
+					dirty = 1;
+				}
 			}
-			else if (PAD_tappedSelect(now)) {
-				currentScreen = SCREEN_GAMESWITCHER;
-				switcher_selected = 0;
-				dirty = 1;
-			}
-			else if (total>0) {
-				if (PAD_justRepeated(BTN_UP)) {
-					if (selected==0 && !PAD_justPressed(BTN_UP)) {
-						// stop at top
+			else {
+				if (PAD_justPressed(BTN_SELECT)) {
+					bricked_select_press_ms = now;
+					bricked_select_hold_fired = 0;
+				}
+				if (PAD_isPressed(BTN_SELECT) && !bricked_select_hold_fired && (now - bricked_select_press_ms >= BRICKED_MENU_HOLD_MS)) {
+					bricked_select_hold_fired = 1;
+					currentScreen = SCREEN_GAMESWITCHER;
+					switcher_selected = 0;
+					dirty = 1;
+				}
+				if (!bricked_menu_hold_fired && PAD_tappedMenu(now)) {
+					// Tap MENU always opens Quick Menu / Settings
+					currentScreen = SCREEN_QUICKMENU;
+					qm_col = 0;
+					qm_row = 0;
+					qm_shift = 0;
+					qm_slot = 0;
+					dirty = 1;
+					folderbgchanged = 1;
+					if (!HAS_POWER_BUTTON && !simple_mode) PWR_enableSleep();
+				}
+				else if (!bricked_select_hold_fired && PAD_tappedSelect(now)) {
+					// Tap SELECT toggles Hammer Shelf <-> List View (Hold SELECT opens Game Switcher)
+					bricked_view_mode = (bricked_view_mode == BRICKED_VIEW_SHELF) ? BRICKED_VIEW_LIST : BRICKED_VIEW_SHELF;
+					GFX_clearLayers(LAYER_ALL);
+					folderbgchanged = 1;
+					thumbchanged = 1;
+					dirty = 1;
+				}
+				else if (total>0) {
+					if (bricked_view_mode == BRICKED_VIEW_SHELF) {
+						if (PAD_justRepeated(BTN_LEFT)) {
+							selected = (selected - 1 + total) % total;
+						}
+						else if (PAD_justRepeated(BTN_RIGHT)) {
+							selected = (selected + 1) % total;
+						}
+						else if (PAD_justRepeated(BTN_UP)) {
+							selected = (selected - 1 + total) % total;
+						}
+						else if (PAD_justRepeated(BTN_DOWN)) {
+							selected = (selected + 1) % total;
+						}
+						if (selected < top->start) { top->start = selected; top->end = MIN(total, top->start + MAIN_ROW_COUNT); }
+						else if (selected >= top->end) { top->end = selected + 1; top->start = MAX(0, top->end - MAIN_ROW_COUNT); }
 					}
 					else {
-						selected -= 1;
-						if (selected<0) {
-							selected = total-1;
-							int start = total - MAIN_ROW_COUNT;
-							top->start = (start<0) ? 0 : start;
-							top->end = total;
+						if (PAD_justRepeated(BTN_UP)) {
+							if (selected==0 && !PAD_justPressed(BTN_UP)) {
+								// stop at top
+							}
+							else {
+								selected -= 1;
+								if (selected<0) {
+									selected = total-1;
+									int start = total - MAIN_ROW_COUNT;
+									top->start = (start<0) ? 0 : start;
+									top->end = total;
+								}
+								else if (selected<top->start) {
+									top->start -= 1;
+									top->end -= 1;
+								}
+							}
 						}
-						else if (selected<top->start) {
-							top->start -= 1;
-							top->end -= 1;
+						else if (PAD_justRepeated(BTN_DOWN)) {
+							if (selected==total-1 && !PAD_justPressed(BTN_DOWN)) {
+								// stop at bottom
+							}
+							else {
+								selected += 1;
+								if (selected>=total) {
+									selected = 0;
+									top->start = 0;
+									top->end = (total<MAIN_ROW_COUNT) ? total : MAIN_ROW_COUNT;
+								}
+								else if (selected>=top->end) {
+									top->start += 1;
+									top->end += 1;
+								}
+							}
+						}
+						if (PAD_justRepeated(BTN_LEFT)) {
+							selected -= MAIN_ROW_COUNT;
+							if (selected<0) {
+								selected = 0;
+								top->start = 0;
+								top->end = (total<MAIN_ROW_COUNT) ? total : MAIN_ROW_COUNT;
+							}
+							else if (selected<top->start) {
+								top->start -= MAIN_ROW_COUNT;
+								if (top->start<0) top->start = 0;
+								top->end = top->start + MAIN_ROW_COUNT;
+							}
+						}
+						else if (PAD_justRepeated(BTN_RIGHT)) {
+							selected += MAIN_ROW_COUNT;
+							if (selected>=total) {
+								selected = total-1;
+								int start = total - MAIN_ROW_COUNT;
+								top->start = (start<0) ? 0 : start;
+								top->end = total;
+							}
+							else if (selected>=top->end) {
+								top->end += MAIN_ROW_COUNT;
+								if (top->end>total) top->end = total;
+								top->start = top->end - MAIN_ROW_COUNT;
+							}
 						}
 					}
 				}
-				else if (PAD_justRepeated(BTN_DOWN)) {
-					if (selected==total-1 && !PAD_justPressed(BTN_DOWN)) {
-						// stop at bottom
-					}
-					else {
-						selected += 1;
-						if (selected>=total) {
-							selected = 0;
-							top->start = 0;
-							top->end = (total<MAIN_ROW_COUNT) ? total : MAIN_ROW_COUNT;
-						}
-						else if (selected>=top->end) {
-							top->start += 1;
-							top->end += 1;
+
+				if (total > 0 && PAD_justRepeated(BTN_L1) && !PAD_isPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) { // previous alpha
+					Entry* entry = top->entries->items[selected];
+					int i = entry->alpha-1;
+					if (i>=0) {
+						selected = top->alphas->items[i];
+						if (total>MAIN_ROW_COUNT) {
+							top->start = selected;
+							top->end = top->start + MAIN_ROW_COUNT;
+							if (top->end>total) top->end = total;
+							top->start = top->end - MAIN_ROW_COUNT;
 						}
 					}
 				}
-				if (PAD_justRepeated(BTN_LEFT)) {
-					selected -= MAIN_ROW_COUNT;
-					if (selected<0) {
-						selected = 0;
-						top->start = 0;
-						top->end = (total<MAIN_ROW_COUNT) ? total : MAIN_ROW_COUNT;
-					}
-					else if (selected<top->start) {
-						top->start -= MAIN_ROW_COUNT;
-						if (top->start<0) top->start = 0;
-						top->end = top->start + MAIN_ROW_COUNT;
-					}
-				}
-				else if (PAD_justRepeated(BTN_RIGHT)) {
-					selected += MAIN_ROW_COUNT;
-					if (selected>=total) {
-						selected = total-1;
-						int start = total - MAIN_ROW_COUNT;
-						top->start = (start<0) ? 0 : start;
-						top->end = total;
-					}
-					else if (selected>=top->end) {
-						top->end += MAIN_ROW_COUNT;
-						if (top->end>total) top->end = total;
-						top->start = top->end - MAIN_ROW_COUNT;
+				else if (total > 0 && PAD_justRepeated(BTN_R1) && !PAD_isPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) { // next alpha
+					Entry* entry = top->entries->items[selected];
+					int i = entry->alpha+1;
+					if (i<top->alphas->count) {
+						selected = top->alphas->items[i];
+						if (total>MAIN_ROW_COUNT) {
+							top->start = selected;
+							top->end = top->start + MAIN_ROW_COUNT;
+							if (top->end>total) top->end = total;
+							top->start = top->end - MAIN_ROW_COUNT;
+						}
 					}
 				}
-			}
 
-			if (PAD_justRepeated(BTN_L1) && !PAD_isPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) { // previous alpha
-				Entry* entry = top->entries->items[selected];
-				int i = entry->alpha-1;
-				if (i>=0) {
-					selected = top->alphas->items[i];
-					if (total>MAIN_ROW_COUNT) {
-						top->start = selected;
-						top->end = top->start + MAIN_ROW_COUNT;
-						if (top->end>total) top->end = total;
-						top->start = top->end - MAIN_ROW_COUNT;
-					}
+				if (selected!=top->selected) {
+					top->selected = selected;
+					dirty = 1;
 				}
-			}
-			else if (PAD_justRepeated(BTN_R1) && !PAD_isPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) { // next alpha
-				Entry* entry = top->entries->items[selected];
-				int i = entry->alpha+1;
-				if (i<top->alphas->count) {
-					selected = top->alphas->items[i];
-					if (total>MAIN_ROW_COUNT) {
-						top->start = selected;
-						top->end = top->start + MAIN_ROW_COUNT;
-						if (top->end>total) top->end = total;
-						top->start = top->end - MAIN_ROW_COUNT;
-					}
+
+				Entry* entry = (total > 0) ? top->entries->items[top->selected] : NULL;
+
+				if (dirty && total>0)
+					readyResume(entry);
+
+				if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_Y)) {
+					// BrickedUI: Y opens 3:2 Screenshot Save States Drawer
+					bricked_slots_open = 1;
+					bricked_slot_idx = 0;
+					dirty = 1;
 				}
-			}
+				else if (bricked_view_mode == BRICKED_VIEW_SHELF && PAD_justPressed(BTN_X)) {
+					// BrickedUI: X toggles Box Art <-> Physical GBA Cartridge in Shelf View
+					bricked_cart_mode = !bricked_cart_mode;
+					dirty = 1;
+				}
+				else if (bricked_view_mode == BRICKED_VIEW_LIST && total>0 && can_resume && PAD_justReleased(BTN_RESUME)) {
+					should_resume = 1;
+					Entry_open(entry);
+					dirty = 1;
+				}
+				else if (total>0 && entry && PAD_justPressed(BTN_A)) {
+					Entry_open(entry);
+					if(entry->type == ENTRY_DIR) {
+						animationdirection = (bricked_view_mode == BRICKED_VIEW_LIST) ? SLIDE_LEFT : ANIM_NONE;
+						total = top->entries->count;
+					}
+					dirty = 1;
 
-			if (selected!=top->selected) {
-				top->selected = selected;
-				dirty = 1;
-			}
-
-			Entry* entry = top->entries->items[top->selected];
-
-			if (dirty && total>0)
-				readyResume(entry);
-
-			if (total>0 && can_resume && PAD_justReleased(BTN_RESUME)) {
-				should_resume = 1;
-				Entry_open(entry);
-
-				dirty = 1;
-			}
-			else if (total>0 && PAD_justPressed(BTN_A)) {
-				Entry_open(entry);
-				if(entry->type == ENTRY_DIR) {
-					animationdirection = SLIDE_LEFT;
+					if (total>0) readyResume(top->entries->items[top->selected]);
+				}
+				else if (PAD_justPressed(BTN_B) && stack->count>1) {
+					closeDirectory();
+					animationdirection = (bricked_view_mode == BRICKED_VIEW_LIST) ? SLIDE_RIGHT : ANIM_NONE;
 					total = top->entries->count;
+					dirty = 1;
+
+					if (total>0) readyResume(top->entries->items[top->selected]);
 				}
-				dirty = 1;
-
-				if (total>0) readyResume(top->entries->items[top->selected]);
-			}
-			else if (PAD_justPressed(BTN_B) && stack->count>1) {
-				closeDirectory();
-				animationdirection = SLIDE_RIGHT;
-				total = top->entries->count;
-				dirty = 1;
-
-				if (total>0) readyResume(top->entries->items[top->selected]);
 			}
 		}
 
@@ -3074,6 +3150,56 @@ int main (int argc, char *argv[]) {
 				lastScreen = SCREEN_GAMESWITCHER;
 			}
 			else { // if currentscreen == SCREEN_GAMELIST
+				if (bricked_view_mode == BRICKED_VIEW_SHELF) {
+					GFX_clearLayers(LAYER_ALL);
+					is_scrolling = 0;
+					BrickedShelfItem* shelf_items = (total > 0) ? calloc((size_t)total, sizeof(BrickedShelfItem)) : NULL;
+					char (*art_paths)[512] = (total > 0) ? calloc((size_t)total, 512) : NULL;
+					if (shelf_items && art_paths) {
+						for (int i = 0; i < total; i++) {
+							Entry* se = top->entries->items[i];
+							shelf_items[i].title = se->name;
+							shelf_items[i].path = se->path;
+							shelf_items[i].is_dir = (se->type == ENTRY_DIR);
+							char pcopy[512];
+							strncpy(pcopy, se->path, sizeof(pcopy) - 1); pcopy[sizeof(pcopy) - 1] = '\0';
+							char* slash = strrchr(pcopy, '/');
+							if (slash) {
+								*slash = '\0';
+								char stem[256];
+								strncpy(stem, slash + 1, sizeof(stem) - 1); stem[sizeof(stem) - 1] = '\0';
+								char* dot = strrchr(stem, '.');
+								if (dot) *dot = '\0';
+								snprintf(art_paths[i], 512, "%s/.media/%s.png", pcopy, stem);
+								shelf_items[i].art_path = art_paths[i];
+							}
+						}
+					}
+					BrickedUI_drawShelfView(screen, top->name, shelf_items, total, top->selected,
+					                        bricked_cart_mode, bricked_suspended_rom[0] != '\0',
+					                        0x22A062, fontMutex);
+					free(shelf_items);
+					free(art_paths);
+					GFX_blitHardwareGroup(screen, show_setting);
+					BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', 100);
+					drawBrickedPausedDock(screen);
+					if (bricked_just_shrunk && bricked_suspended_surf && CFG_getMenuTransitions()) {
+						SDL_Rect card, shot;
+						getBrickedDockRect(&card, &shot);
+						GFX_animateSurface(bricked_suspended_surf, 0, 0, shot.x, shot.y, shot.w, shot.h, 160, 255, 255, LAYER_THUMBNAIL);
+						bricked_just_shrunk = 0;
+					}
+					if (show_setting && !GetHDMI()) GFX_blitHardwareHints(screen, show_setting);
+					else if (bricked_suspended_rom[0]) GFX_blitButtonGroup((char*[]){ "HOLD MENU","RESUME", NULL }, 0, screen, 0);
+					else GFX_blitButtonGroup((char*[]){ BTN_SLEEP==BTN_POWER?"POWER":"MENU", BTN_SLEEP==BTN_POWER||simple_mode?"SLEEP":"INFO", NULL }, 0, screen, 0);
+					if (total > 0) {
+						if (stack->count > 1) GFX_blitButtonGroup((char*[]){ "B","BACK", "A","PLAY", NULL }, 1, screen, 1);
+						else GFX_blitButtonGroup((char*[]){ "A","OPEN", NULL }, 0, screen, 1);
+					} else if (stack->count > 1) {
+						GFX_blitButtonGroup((char*[]){ "B","BACK", NULL }, 0, screen, 1);
+					}
+				}
+				else {
 				// background and game art file path stuff
 				Entry* entry = top->entries->items[top->selected];
 				assert(entry);
@@ -3164,7 +3290,7 @@ int main (int argc, char *argv[]) {
 				// BrickedUI Hammer Metal chrome, status badge & LED sync
 				{
 					const char* st_lbl = (total > 0 && entry) ? BrickedUI_statusTagLabel(BrickedUI_getStatusTag(entry->path)) : NULL;
-					BrickedUI_drawHammerChrome(screen, 0x22A062, had_thumb, st_lbl);
+					BrickedUI_drawHammerChrome(screen, 0x22A062, had_thumb, st_lbl, fontMutex);
 					BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', 100);
 				}
 				drawBrickedPausedDock(screen);
@@ -3288,6 +3414,20 @@ int main (int argc, char *argv[]) {
 					// TODO: for some reason screen's dimensions end up being 0x0 in GFX_blitMessage...
 					GFX_blitMessage(font.large, "Empty folder", screen, &(SDL_Rect){0,0,screen->w,screen->h}); //, NULL);
 				}
+				}
+
+				if (bricked_slots_open && total > 0) {
+					Entry* slot_e = top->entries->items[top->selected];
+					char emu_name[256] = {0};
+					getEmuName(slot_e->path, emu_name);
+					const char* rf = strrchr(slot_e->path, '/');
+					rf = rf ? (rf + 1) : slot_e->path;
+					GFX_clearLayers(LAYER_THUMBNAIL);
+					GFX_clearLayers(LAYER_TRANSITION);
+					GFX_clearLayers(LAYER_SCROLLTEXT);
+					BrickedUI_drawSaveStateSheet(screen, emu_name, rf, slot_e->name, bricked_slot_idx, 0x22A062, fontMutex);
+					GFX_blitButtonGroup((char*[]){ "B","CLOSE", "A","LOAD SLOT", NULL }, 1, screen, 1);
+				}
 
 				lastScreen = SCREEN_GAMELIST;
 			}
@@ -3345,7 +3485,7 @@ int main (int argc, char *argv[]) {
 				}
 				SDL_UnlockMutex(bgMutex);
 			}
-			else if(lastScreen == SCREEN_GAMELIST) {
+			else if(lastScreen == SCREEN_GAMELIST && bricked_view_mode == BRICKED_VIEW_LIST && !bricked_slots_open) {
 				SDL_LockMutex(bgMutex);
 				if(folderbgchanged) {
 					if(folderbgbmp)
@@ -3395,7 +3535,7 @@ int main (int argc, char *argv[]) {
 				GFX_flip(screen);
 
 			dirty = 0;
-		} else if(getAnimationDraw() || folderbgchanged || thumbchanged || is_scrolling) {
+		} else if((bricked_view_mode == BRICKED_VIEW_LIST && !bricked_slots_open) && (getAnimationDraw() || folderbgchanged || thumbchanged || is_scrolling)) {
 			// honestly this whole thing is here only for the scrolling text, I set it now to run this at 30fps which is enough for scrolling text, should move this to seperate animation function eventually
 			Uint32 now = SDL_GetTicks();
 			Uint32 frame_start = now;
