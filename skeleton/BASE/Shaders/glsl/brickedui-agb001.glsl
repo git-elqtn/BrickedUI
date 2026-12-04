@@ -1,16 +1,16 @@
 /*
- * BrickedUI — Realistic GBA LCD Shader (Texel-Locked 4x Integer Grid + Pokefan531 Color)
- * Calibrated for TrimUI Brick / TrimUI Brick Hammer (3.2" 1024x768, 400 PPI IPS)
+ * BrickedUI — Realistic GBA LCD Shader (Shimmerless Area-Integrated Grid + Pokefan531 Color)
+ * Calibrated for TrimUI Brick / TrimUI Brick Hammer (1024x682 full-width Aspect & 960x640 Native)
  *
- * Uses fract(vTexCoord * TextureSize) so the LCD grid and BGR subpixel triad are
- * 100% locked to each GBA pixel (zero OutputSize mismatch or diagonal moire).
+ * Uses area-integrated sharp-shimmerless sampling + sRGB-space LCD gridlines so every GBA
+ * pixel and inter-pixel gridline stays razor-sharp and uniform even at non-integer 4.27x scale.
  */
 
 #pragma parameter AGB_GAMMA "GBA Native Gamma" 2.55 2.00 3.40 0.05
-#pragma parameter AGB_GRID "LCD Pixel Grid Strength" 0.24 0.00 0.50 0.02
-#pragma parameter AGB_SUBPIXEL "Subpixel Triad Mix" 0.16 0.00 0.50 0.02
+#pragma parameter AGB_GRID_RATIO "LCD Gridline Thickness" 0.25 0.00 0.50 0.01
+#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.44 0.00 0.85 0.02
 #pragma parameter AGB_COLOR "GBA Color Correction" 0.85 0.00 1.00 0.05
-#pragma parameter AGB_LIFT "LCD Black Floor Lift" 0.25 0.00 1.00 0.05
+#pragma parameter AGB_LIFT "LCD Black Floor Lift" 0.22 0.00 1.00 0.05
 
 #if defined(VERTEX)
 
@@ -30,13 +30,18 @@
 
 COMPAT_ATTRIBUTE vec4 VertexCoord;
 COMPAT_ATTRIBUTE vec4 TexCoord;
-COMPAT_VARYING vec2 vTexCoord;
+COMPAT_VARYING vec2 pixel;
+COMPAT_VARYING vec2 invscale;
 
 uniform mat4 MVPMatrix;
+uniform COMPAT_PRECISION vec2 OutputSize;
+uniform COMPAT_PRECISION vec2 TextureSize;
+uniform COMPAT_PRECISION vec2 InputSize;
 
 void main() {
     gl_Position = MVPMatrix * VertexCoord;
-    vTexCoord = TexCoord.xy;
+    pixel = TexCoord.xy * OutputSize * TextureSize / InputSize;
+    invscale = InputSize / OutputSize;
 }
 
 #elif defined(FRAGMENT)
@@ -60,31 +65,53 @@ precision highp float;
 
 uniform sampler2D Texture;
 uniform COMPAT_PRECISION vec2 TextureSize;
-uniform COMPAT_PRECISION vec2 InputSize;
 
 #ifdef PARAMETER_UNIFORM
 uniform COMPAT_PRECISION float AGB_GAMMA;
-uniform COMPAT_PRECISION float AGB_GRID;
-uniform COMPAT_PRECISION float AGB_SUBPIXEL;
+uniform COMPAT_PRECISION float AGB_GRID_RATIO;
+uniform COMPAT_PRECISION float AGB_GRID_OPACITY;
 uniform COMPAT_PRECISION float AGB_COLOR;
 uniform COMPAT_PRECISION float AGB_LIFT;
 #else
 #define AGB_GAMMA 2.55
-#define AGB_GRID 0.24
-#define AGB_SUBPIXEL 0.16
+#define AGB_GRID_RATIO 0.25
+#define AGB_GRID_OPACITY 0.44
 #define AGB_COLOR 0.85
-#define AGB_LIFT 0.25
+#define AGB_LIFT 0.22
 #endif
 
-COMPAT_VARYING vec2 vTexCoord;
+COMPAT_VARYING vec2 pixel;
+COMPAT_VARYING vec2 invscale;
 
 void main() {
-    // Exact GBA texel coordinates (0..240, 0..160) — immune to OutputSize != 960x640
-    vec2 texel_pos = vTexCoord * TextureSize;
-    vec2 f = fract(texel_pos);
+    // Area-integrated sharp-shimmerless coordinates + uniform LCD gridlines
+    vec2 pixel_tl = invscale * floor(pixel);
+    vec2 pixel_br = invscale * ceil(pixel);
+    vec2 texel_tl = floor(pixel_tl);
+    vec2 texel_br = floor(pixel_br);
 
-    // Sample crisp nearest-neighbor GBA pixel
-    vec3 curr = COMPAT_TEXTURE(Texture, vTexCoord).rgb;
+    vec2 grid_ratio = vec2(1.0 - AGB_GRID_RATIO);
+    vec2 grid_alpha = vec2(1.0 - AGB_GRID_OPACITY);
+
+    vec2 area_tl = mix(
+        grid_ratio - fract(pixel_tl) + grid_alpha * (1.0 - grid_ratio),
+        grid_alpha * (1.0 - grid_ratio),
+        step(grid_ratio, fract(pixel_tl)));
+    vec2 area_br = mix(
+        fract(pixel_br),
+        grid_ratio + grid_alpha * (fract(pixel_br) - grid_ratio),
+        step(grid_ratio, fract(pixel_br)));
+    vec2 interp_ratio = area_br / max(area_tl + area_br, vec2(0.0001));
+    interp_ratio = mix(interp_ratio, vec2(1.0, 1.0), step(texel_br, texel_tl));
+
+    vec2 scanline_factor = (fract(pixel_br) + clamp(grid_ratio - fract(pixel_tl), 0.0, 1.0)) / invscale;
+    scanline_factor = mix(scanline_factor, grid_ratio / invscale, step(grid_ratio, fract(pixel_br)));
+    scanline_factor = mix(scanline_factor, clamp((grid_ratio - fract(pixel_tl)) / invscale, 0.0, 1.0), step(texel_br, texel_tl));
+    scanline_factor = grid_alpha + (1.0 - grid_alpha) * scanline_factor;
+    float grid_factor = scanline_factor.x * scanline_factor.y;
+
+    vec2 mod_texel = texel_br - vec2(0.5, 0.5) + interp_ratio;
+    vec3 curr = COMPAT_TEXTURE(Texture, mod_texel / TextureSize).rgb;
 
     // Linearize using authentic GBA electro-optical gamma
     vec3 lin = pow(max(curr, vec3(0.0)), vec3(AGB_GAMMA));
@@ -98,28 +125,13 @@ void main() {
     vec3 gba_lin = clamp(agb_mat * lin, 0.0, 1.0);
     lin = mix(lin, gba_lin, AGB_COLOR);
 
-    // Subtle LCD black floor + clean crisp white ceiling (no milky haze)
+    // Subtle reflective LCD black floor + clean warm-neutral white point
     vec3 black_floor = vec3(0.010, 0.011, 0.012) * AGB_LIFT;
-    vec3 white_ceiling = mix(vec3(1.0), vec3(0.955, 0.960, 0.945), AGB_LIFT);
+    vec3 white_ceiling = mix(vec3(1.0), vec3(0.960, 0.965, 0.950), AGB_LIFT);
     lin = mix(black_floor, white_ceiling, lin);
 
-    // Texel-locked 4x LCD cell:
-    //   f.x in [0.00, 0.25) -> B subpixel
-    //   f.x in [0.25, 0.50) -> G subpixel
-    //   f.x in [0.50, 0.75) -> R subpixel
-    //   f.x in [0.75, 1.00) -> 1px vertical inter-pixel grid gap
-    //   f.y in [0.75, 1.00) -> 1px horizontal inter-pixel grid gap
-    vec3 mask = vec3(1.0);
-    if (f.x < 0.25)      mask = mix(vec3(1.0), vec3(0.86, 0.88, 1.24), AGB_SUBPIXEL);
-    else if (f.x < 0.50) mask = mix(vec3(1.0), vec3(0.88, 1.24, 0.88), AGB_SUBPIXEL);
-    else if (f.x < 0.75) mask = mix(vec3(1.0), vec3(1.24, 0.88, 0.86), AGB_SUBPIXEL);
-    else                 mask = vec3(1.0 - AGB_GRID);
-
-    if (f.y >= 0.75)     mask *= (1.0 - AGB_GRID * 0.90);
-
-    lin *= mask;
-
-    // Re-encode to sRGB display gamma
-    FragColor = vec4(pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+    // Re-encode to sRGB, then apply crisp perceived LCD grid matrix
+    vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
+    FragColor = vec4(srgb * grid_factor, 1.0);
 }
 #endif

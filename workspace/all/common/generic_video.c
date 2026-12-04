@@ -217,15 +217,24 @@ int extractPragmaParameters(const char *shaderSource, ShaderParam *params, int m
     return paramCount; // number of parameters found
 }
 
-GLuint link_program(GLuint vertex_shader, GLuint fragment_shader, const char* cache_key) {
+GLuint link_program(GLuint vertex_shader, GLuint fragment_shader, const char* cache_key, const char* src_filepath) {
     char cache_path[512];
     snprintf(cache_path, sizeof(cache_path), SDCARD_PATH "/.shadercache/%s.bin", cache_key);
 
     GLuint program = glCreateProgram();
     GLint success;
 
+    // Skip cached binary if the .glsl source file is newer than the cache
+    int cache_fresh = 1;
+    if (src_filepath) {
+        struct stat src_st, bin_st;
+        if (stat(src_filepath, &src_st) == 0 && stat(cache_path, &bin_st) == 0) {
+            if (src_st.st_mtime > bin_st.st_mtime) cache_fresh = 0;
+        }
+    }
+
     // Try to load cached binary first
-    FILE *f = fopen(cache_path, "rb");
+    FILE *f = cache_fresh ? fopen(cache_path, "rb") : NULL;
     if (f) {
         GLint binaryFormat;
         fread(&binaryFormat, sizeof(GLint), 1, f);
@@ -502,7 +511,7 @@ void init_shader_program(ShaderProgram * shader, const char * path, const char *
 		LOG_info("Deleting previous shader %i\n",shader->shader_p);
 		glDeleteProgram(shader->shader_p);
 	}
-	shader->shader_p = link_program(vertex_shader1, fragment_shader1, filename);
+	shader->shader_p = link_program(vertex_shader1, fragment_shader1, filename, filepath);
 
 
 	if (shader->shader_p == 0) {

@@ -1,7 +1,10 @@
 /*
  * BrickedUI — Backlit GBA SP (AGS-101) LCD Shader
- * Bright, crisp backlit TFT with balanced 2.25 gamma and clean texel-locked grid.
+ * Bright, crisp backlit TFT with shimmerless area-integrated LCD grid at any scale.
  */
+
+#pragma parameter SP_GRID_RATIO "LCD Gridline Thickness" 0.24 0.00 0.50 0.01
+#pragma parameter SP_GRID_OPACITY "LCD Gridline Opacity" 0.36 0.00 0.85 0.02
 
 #if defined(VERTEX)
 
@@ -21,13 +24,18 @@
 
 COMPAT_ATTRIBUTE vec4 VertexCoord;
 COMPAT_ATTRIBUTE vec4 TexCoord;
-COMPAT_VARYING vec2 vTexCoord;
+COMPAT_VARYING vec2 pixel;
+COMPAT_VARYING vec2 invscale;
 
 uniform mat4 MVPMatrix;
+uniform COMPAT_PRECISION vec2 OutputSize;
+uniform COMPAT_PRECISION vec2 TextureSize;
+uniform COMPAT_PRECISION vec2 InputSize;
 
 void main() {
     gl_Position = MVPMatrix * VertexCoord;
-    vTexCoord = TexCoord.xy;
+    pixel = TexCoord.xy * OutputSize * TextureSize / InputSize;
+    invscale = InputSize / OutputSize;
 }
 
 #elif defined(FRAGMENT)
@@ -52,11 +60,45 @@ precision highp float;
 uniform sampler2D Texture;
 uniform COMPAT_PRECISION vec2 TextureSize;
 
-COMPAT_VARYING vec2 vTexCoord;
+#ifdef PARAMETER_UNIFORM
+uniform COMPAT_PRECISION float SP_GRID_RATIO;
+uniform COMPAT_PRECISION float SP_GRID_OPACITY;
+#else
+#define SP_GRID_RATIO 0.24
+#define SP_GRID_OPACITY 0.36
+#endif
+
+COMPAT_VARYING vec2 pixel;
+COMPAT_VARYING vec2 invscale;
 
 void main() {
-    vec2 f = fract(vTexCoord * TextureSize);
-    vec3 curr = COMPAT_TEXTURE(Texture, vTexCoord).rgb;
+    vec2 pixel_tl = invscale * floor(pixel);
+    vec2 pixel_br = invscale * ceil(pixel);
+    vec2 texel_tl = floor(pixel_tl);
+    vec2 texel_br = floor(pixel_br);
+
+    vec2 grid_ratio = vec2(1.0 - SP_GRID_RATIO);
+    vec2 grid_alpha = vec2(1.0 - SP_GRID_OPACITY);
+
+    vec2 area_tl = mix(
+        grid_ratio - fract(pixel_tl) + grid_alpha * (1.0 - grid_ratio),
+        grid_alpha * (1.0 - grid_ratio),
+        step(grid_ratio, fract(pixel_tl)));
+    vec2 area_br = mix(
+        fract(pixel_br),
+        grid_ratio + grid_alpha * (fract(pixel_br) - grid_ratio),
+        step(grid_ratio, fract(pixel_br)));
+    vec2 interp_ratio = area_br / max(area_tl + area_br, vec2(0.0001));
+    interp_ratio = mix(interp_ratio, vec2(1.0, 1.0), step(texel_br, texel_tl));
+
+    vec2 scanline_factor = (fract(pixel_br) + clamp(grid_ratio - fract(pixel_tl), 0.0, 1.0)) / invscale;
+    scanline_factor = mix(scanline_factor, grid_ratio / invscale, step(grid_ratio, fract(pixel_br)));
+    scanline_factor = mix(scanline_factor, clamp((grid_ratio - fract(pixel_tl)) / invscale, 0.0, 1.0), step(texel_br, texel_tl));
+    scanline_factor = grid_alpha + (1.0 - grid_alpha) * scanline_factor;
+    float grid_factor = scanline_factor.x * scanline_factor.y;
+
+    vec2 mod_texel = texel_br - vec2(0.5, 0.5) + interp_ratio;
+    vec3 curr = COMPAT_TEXTURE(Texture, mod_texel / TextureSize).rgb;
 
     // Bright AGS-101 backlit gamma & clean vibrant color matrix
     vec3 lin = pow(max(curr, vec3(0.0)), vec3(2.25));
@@ -67,15 +109,7 @@ void main() {
     );
     lin = clamp(sp101_mat * lin, 0.0, 1.0);
 
-    // Crisp subtle pixel grid (15% inter-pixel lines, light subpixel tint)
-    vec3 mask = vec3(1.0);
-    if (f.x < 0.25)      mask = vec3(0.96, 0.97, 1.04);
-    else if (f.x < 0.50) mask = vec3(0.97, 1.04, 0.97);
-    else if (f.x < 0.75) mask = vec3(1.04, 0.97, 0.96);
-    else                 mask = vec3(0.85);
-    if (f.y >= 0.75)     mask *= 0.87;
-
-    lin *= mask;
-    FragColor = vec4(pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+    vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
+    FragColor = vec4(srgb * grid_factor, 1.0);
 }
 #endif

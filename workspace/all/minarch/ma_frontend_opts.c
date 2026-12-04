@@ -176,12 +176,12 @@ void BrickedDisplay_applyPreset(int preset, int save_pref) {
 		if (idx >= 0) {
 			Config_syncShaders(config.shaders.options[SH_NROFSHADERS].key, 1);
 			Config_syncShaders(config.shaders.options[SH_SHADER1].key, idx);
-			Config_syncShaders(config.shaders.options[SH_SHADER1_FILTER].key, 0); // NEAREST
+			Config_syncShaders(config.shaders.options[SH_SHADER1_FILTER].key, 1); // LINEAR for sharp-shimmerless area integration
 			Config_syncShaders(config.shaders.options[SH_SRCTYPE1].key, 0);       // source
 			Config_syncShaders(config.shaders.options[SH_SCALETYPE1].key, 0);     // source
-			Config_syncShaders(config.shaders.options[SH_UPSCALE1].key, 3);       // 4x
+			Config_syncShaders(config.shaders.options[SH_UPSCALE1].key, 8);       // screen (1024x682 native)
 			Config_syncFrontend(config.frontend.options[FE_OPT_EFFECT].key, EFFECT_NONE);
-			Config_syncFrontend(config.frontend.options[FE_OPT_SHARPNESS].key, 0); // NEAREST
+			Config_syncFrontend(config.frontend.options[FE_OPT_SHARPNESS].key, 0); // NEAREST 1:1 blit
 			applyShaderSettings();
 		}
 	} else if (preset == 3) {
@@ -235,13 +235,13 @@ void BrickedDisplay_cyclePreset(void) {
 }
 
 void BrickedDisplay_cycleScaling(void) {
-	static const int scale_cycle[3] = { SCALE_NATIVE, SCALE_ASPECT, SCALE_FULLSCREEN };
+	static const int scale_cycle[3] = { SCALE_ASPECT, SCALE_NATIVE, SCALE_FULLSCREEN };
 	int ci = 0;
 	for (int k = 0; k < 3; k++) if (scale_cycle[k] == screen_scaling) { ci = k; break; }
 	int next_sc = scale_cycle[(ci + 1) % 3];
 	Config_syncFrontend(config.frontend.options[FE_OPT_SCALING].key, next_sc);
 	BrickedDisplay_saveGamePrefs();
-	const char* sn = (next_sc == SCALE_NATIVE) ? "Native (Bezel)" : ((next_sc == SCALE_ASPECT) ? "Aspect" : "Fullscreen");
+	const char* sn = (next_sc == SCALE_ASPECT) ? "Aspect (Full Width)" : ((next_sc == SCALE_NATIVE) ? "Native 4x" : "Fullscreen");
 	char msg[48];
 	snprintf(msg, sizeof(msg), "Scale: %s", sn);
 	BrickedUI_showToast(msg, 0x4A90E2);
@@ -289,12 +289,12 @@ int OptionDisplay_openMenu(MenuList* list, int i) {
 	items[0].values = bricked_preset_labels;
 
 	items[1].name = "Screen Size";
-	items[1].desc = "Native 4x shows bezel; Aspect/Full hides bezel";
+	items[1].desc = "Aspect fills full width with GBA chin logo";
 	items[1].value = screen_scaling;
 	items[1].values = config.frontend.options[FE_OPT_SCALING].labels;
 
 	items[2].name = "Bezel Style";
-	items[2].desc = "Frame overlay shown in Native scaling";
+	items[2].desc = "Bottom GBA logo chin shown in Aspect & Native";
 	items[2].value = overlay;
 	items[2].values = config.frontend.options[FE_OPT_OVERLAY].labels;
 

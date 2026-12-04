@@ -1855,38 +1855,50 @@ static void present240x160(SDL_Surface* target) {
 		bezel_last_target = target;
 	}
 
-	// Fast 4x integer AGB-001 reflective TFT LCD pixel-grid blit (top-aligned y=16..655 matching pure-black bezel)
+	// Fast full-width top-aligned (1024x682, y=0..681) AGB-001 LCD blit above 86px GBA logo chin
 	if (target->w == 1024 && target->h == 768 && target->format->BytesPerPixel == 4 && gba_fb->format->BytesPerPixel == 4) {
+		static int lut_ready = 0;
+		static uint16_t x_src[1024];
+		static uint8_t  x_gap[1024];
+		static uint16_t y_src[682];
+		static uint8_t  y_gap[682];
+		if (!lut_ready) {
+			for (int dx = 0; dx < 1024; dx++) {
+				int sx = (dx * 240) / 1024;
+				int nx = ((dx + 1) * 240) / 1024;
+				x_src[dx] = (uint16_t)sx;
+				x_gap[dx] = (nx != sx) ? 1 : 0;
+			}
+			for (int dy = 0; dy < 682; dy++) {
+				int sy = (dy * 160) / 682;
+				int ny = ((dy + 1) * 160) / 682;
+				y_src[dy] = (uint16_t)sy;
+				y_gap[dy] = (ny != sy) ? 1 : 0;
+			}
+			lut_ready = 1;
+		}
 		const uint32_t* src_px = (const uint32_t*)gba_fb->pixels;
 		int src_pitch = gba_fb->pitch / 4;
 		uint32_t* dst_px = (uint32_t*)target->pixels;
 		int dst_pitch = target->pitch / 4;
 
-		for (int sy = 0; sy < 160; sy++) {
-			const uint32_t* srow = src_px + sy * src_pitch;
-			int dy0 = 16 + sy * 4;
-			uint32_t* d0 = dst_px + (dy0 + 0) * dst_pitch + 32;
-			uint32_t* d1 = dst_px + (dy0 + 1) * dst_pitch + 32;
-			uint32_t* d2 = dst_px + (dy0 + 2) * dst_pitch + 32;
-			uint32_t* d3 = dst_px + (dy0 + 3) * dst_pitch + 32;
-
-			for (int sx = 0; sx < 240; sx++) {
-				uint32_t p = srow[sx];
+		for (int dy = 0; dy < 682; dy++) {
+			const uint32_t* srow = src_px + y_src[dy] * src_pitch;
+			uint32_t* drow = dst_px + dy * dst_pitch;
+			int yg = y_gap[dy];
+			for (int dx = 0; dx < 1024; dx++) {
+				uint32_t p = srow[x_src[dx]];
 				uint32_t r0 = (p >> 16) & 0xFF;
 				uint32_t g0 = (((p >> 8) & 0xFF) * 252) >> 8;
-				uint32_t b0 = ((p & 0xFF) * 242) >> 8;
-
-				uint32_t c_r = 0xFF000000u | (r0 << 16) | (((g0 * 244) >> 8) << 8) | ((b0 * 240) >> 8);
-				uint32_t c_g = 0xFF000000u | (((r0 * 244) >> 8) << 16) | (g0 << 8) | ((b0 * 244) >> 8);
-				uint32_t c_b = 0xFF000000u | (((r0 * 240) >> 8) << 16) | (((g0 * 244) >> 8) << 8) | b0;
-				uint32_t c_gap = 0xFF000000u | (((r0 * 224) >> 8) << 16) | (((g0 * 224) >> 8) << 8) | ((b0 * 222) >> 8);
-				uint32_t c_gap2 = 0xFF000000u | (((r0 * 208) >> 8) << 16) | (((g0 * 208) >> 8) << 8) | ((b0 * 206) >> 8);
-
-				int dx = sx * 4;
-				d0[dx] = c_r;   d0[dx + 1] = c_g;   d0[dx + 2] = c_b;   d0[dx + 3] = c_gap;
-				d1[dx] = c_r;   d1[dx + 1] = c_g;   d1[dx + 2] = c_b;   d1[dx + 3] = c_gap;
-				d2[dx] = c_r;   d2[dx + 1] = c_g;   d2[dx + 2] = c_b;   d2[dx + 3] = c_gap;
-				d3[dx] = c_gap; d3[dx + 1] = c_gap; d3[dx + 2] = c_gap; d3[dx + 3] = c_gap2;
+				uint32_t b0 = ((p & 0xFF) * 244) >> 8;
+				int g = yg + x_gap[dx];
+				if (g == 0) {
+					drow[dx] = 0xFF000000u | (r0 << 16) | (g0 << 8) | b0;
+				} else if (g == 1) {
+					drow[dx] = 0xFF000000u | (((r0 * 220) >> 8) << 16) | (((g0 * 220) >> 8) << 8) | ((b0 * 218) >> 8);
+				} else {
+					drow[dx] = 0xFF000000u | (((r0 * 196) >> 8) << 16) | (((g0 * 196) >> 8) << 8) | ((b0 * 194) >> 8);
+				}
 			}
 		}
 		return;

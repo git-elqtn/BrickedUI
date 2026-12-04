@@ -35,7 +35,7 @@ int simple_mode = 0;
 enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
 
 // default frontend options
-int screen_scaling = SCALE_NATIVE;
+int screen_scaling = SCALE_ASPECT;
 int resampling_quality = 2;
 int ambient_mode = 0;
 int screen_sharpness = SHARPNESS_SOFT;
@@ -258,7 +258,9 @@ int main(int argc , char* argv[]) {
 	BrickedDisplay_loadGamePrefs();
 	{
 		int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-		cfg_screeny = (is_gba && screen_scaling == SCALE_NATIVE) ? 112 : 64;
+		if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
+		else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
+		else cfg_screeny = 64;
 		GFX_setOffsetY(cfg_screeny);
 	}
 	int rewind_initialized = Rewind_init(core.serialize_size ? core.serialize_size() : 0);

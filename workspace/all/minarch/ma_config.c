@@ -72,15 +72,15 @@ void Config_syncFrontend(char* key, int value) {
 	int i = -1;
 	if (exactMatch(key,config.frontend.options[FE_OPT_SCALING].key)) {
 		screen_scaling 	= value;
-		// BrickedUI: Only show bezel overlay in Native integer scaling; auto-hide in all other modes
+		// BrickedUI: Show bottom-logo chin overlay in Aspect (full-width top-aligned 1024x682) & Native
 		{
 			char** overlayList = config.frontend.options[FE_OPT_OVERLAY].values;
 			int count = 0;
 			while (overlayList && overlayList[count]) count++;
 			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-			if (screen_scaling == SCALE_NATIVE && overlay >= 0 && overlay < count) {
+			if ((screen_scaling == SCALE_ASPECT || screen_scaling == SCALE_NATIVE) && overlay >= 0 && overlay < count) {
 				GFX_setOverlay(overlayList[overlay], core.tag);
-				cfg_screeny = is_gba ? 112 : 64;
+				cfg_screeny = is_gba ? ((screen_scaling == SCALE_ASPECT) ? 107 : 112) : 64;
 			} else {
 				GFX_setOverlay("None", core.tag);
 				cfg_screeny = 64;
@@ -117,7 +117,7 @@ void Config_syncFrontend(char* key, int value) {
 			if (value >= 0 && value < count) {
 				LOG_info("minarch: updating overlay - %s\n", overlayList[value]);
 				overlay = value;
-				GFX_setOverlay(screen_scaling == SCALE_NATIVE ? overlayList[value] : "None", core.tag);
+				GFX_setOverlay((screen_scaling == SCALE_ASPECT || screen_scaling == SCALE_NATIVE) ? overlayList[value] : "None", core.tag);
 				renderer.dst_p = 0;
 				i = FE_OPT_OVERLAY;
 			}
@@ -1361,8 +1361,8 @@ struct Config config = {
 				.key	= "minarch_screen_scaling", 
 				.name	= "Screen Scaling",
 				.desc	= NULL, // will call getScreenScalingDesc()
-				.default_value = 0,
-				.value = 0,
+				.default_value = 1,
+				.value = 1,
 				.count = 3, // will call getScreenScalingCount()
 				.values = scaling_labels,
 				.labels = scaling_labels,
