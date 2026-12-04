@@ -863,10 +863,10 @@ static void drawTopBar(SDL_Surface* s, const char** tab_names, int tab_count, in
 	fillRect(s, 0, y, 240, 1, 0xFFFFFF);
 	fillRect(s, 0, y + 16, 240, 1, th->barLine);
 
-	// L / R Header Tabs (GBA | Recent | Fav | Tools ...)
-	pxNotchedRect(s, 3, y + 4, 11, 9, 0x282C34); drawVWF(s, "L", 7, y + 5, 0xFFFFFF, 1);
-	int tx = 17;
-	int max_tx = 128;
+	// L2 / R2 Header Tabs (GBA | Recent | Fav | Tools ...)
+	pxNotchedRect(s, 2, y + 4, 14, 9, 0x282C34); drawVWF(s, "L2", 4, y + 5, 0xFFFFFF, 0);
+	int tx = 19;
+	int max_tx = 125;
 	if (tab_names && tab_count > 0) {
 		// Show active tab + next tabs fitting in header strip
 		for (int k = 0; k < tab_count && tx < max_tx - 16; k++) {
@@ -888,7 +888,7 @@ static void drawTopBar(SDL_Surface* s, const char** tab_names, int tab_count, in
 		drawVWF(s, "BrickedUI", tx, y + 5, mood, 1);
 		fillRect(s, tx, y + 15, 42, 2, mood);
 	}
-	pxNotchedRect(s, 130, y + 4, 11, 9, 0x282C34); drawVWF(s, "R", 134, y + 5, 0xFFFFFF, 1);
+	pxNotchedRect(s, 127, y + 4, 15, 9, 0x282C34); drawVWF(s, "R2", 129, y + 5, 0xFFFFFF, 0);
 
 	// Compact item counter
 	char cnt[16];
@@ -1591,13 +1591,13 @@ void BrickedUI_renderHome(SDL_Surface* target,
 
 			if (paused_shot) {
 				drawVWFClipped(gba_fb, cur->title, 8, 114, 170, th->ink, 1);
-				const char* sub = cur->is_dir ? "Folder * A: Open" : (cart_mode ? "Cart * X: Box * R2: Fav" : "Box * X: Cart * R2: Fav");
+				const char* sub = cur->is_dir ? "Folder * A: Open" : (cart_mode ? "Cart * X: Box * FN1: Fav" : "Box * X: Cart * FN1: Fav");
 				drawVWFClipped(gba_fb, sub, 8, 126, 170, th->muted, 0);
 				int dc = total > 12 ? 12 : total, da = total > 12 ? (selected * 12) / total : selected;
 				for (int i = 0; i < dc; i++) fillRect(gba_fb, 8 + i * 8, 138, i == da ? 6 : 3, 2, i == da ? mood : th->barLine);
 			} else {
 				drawDisplayTitle(gba_fb, cur->title, 120, 114, 0xFFFFFF, th->ink, mood);
-				const char* sub = cur->is_dir ? "Folder * Press A to Open" : (cart_mode ? "Cartridge * X: Box * R2: Fav" : "Box Art * X: Cart * R2: Fav");
+				const char* sub = cur->is_dir ? "Folder * Press A to Open" : (cart_mode ? "Cartridge * X: Box * FN1: Fav" : "Box Art * X: Cart * FN1: Fav");
 				drawVWF(gba_fb, sub, (240 - measureVWF(sub, 0)) / 2, 127, th->muted, 0);
 				int dc = total > 12 ? 12 : total, da = total > 12 ? (selected * 12) / total : selected;
 				int span = dc * 8 - 3, dx0 = (240 - span) / 2;
@@ -1692,7 +1692,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
 				drawVWF(gba_fb, "VIEW", 158, 98, th->muted, 1);
 				drawVWF(gba_fb, cart_mode ? "CART" : "BOX", 204, 98, th->ink, 1);
 				drawVWF(gba_fb, "FAV", 158, 110, th->muted, 0);
-				drawVWF(gba_fb, (cur && !cur->is_dir && BrickedUI_isFavorite(cur->path)) ? "YES" : "R2", 204, 110, mood, 1);
+				drawVWF(gba_fb, (cur && !cur->is_dir && BrickedUI_isFavorite(cur->path)) ? "YES" : "FN1", 200, 110, mood, 1);
 				drawVWFClipped(gba_fb, "MENU: Settings", 158, 126, 72, th->muted, 0);
 			}
 		} else {

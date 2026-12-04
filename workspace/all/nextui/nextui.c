@@ -3172,8 +3172,8 @@ int main (int argc, char *argv[]) {
 					BrickedUI_onViewSwitch(top->selected);
 					dirty = 1;
 				}
-				else if (bricked_tab_count > 1 && PAD_justPressed(BTN_L1) && !PAD_isPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
-					// BrickedUI: L1 switches to previous Header Tab (GBA / Recent / Fav / Tools)
+				else if (bricked_tab_count > 1 && PAD_justPressed(BTN_L2) && !PAD_isPressed(BTN_R2)) {
+					// BrickedUI: L2 switches to previous Header Tab (GBA / Recent / Fav / Tools)
 					bricked_active_tab = (bricked_active_tab + bricked_tab_count - 1) % bricked_tab_count;
 					openDirectory(bricked_tabs[bricked_active_tab].path, 0);
 					bricked_cache_dirty = 1;
@@ -3183,8 +3183,8 @@ int main (int argc, char *argv[]) {
 					BrickedUI_playSFX(BRICKED_SFX_TAB);
 					dirty = 1;
 				}
-				else if (bricked_tab_count > 1 && PAD_justPressed(BTN_R1) && !PAD_isPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) {
-					// BrickedUI: R1 switches to next Header Tab (GBA / Recent / Fav / Tools)
+				else if (bricked_tab_count > 1 && PAD_justPressed(BTN_R2) && !PAD_isPressed(BTN_L2)) {
+					// BrickedUI: R2 switches to next Header Tab (GBA / Recent / Fav / Tools)
 					bricked_active_tab = (bricked_active_tab + 1) % bricked_tab_count;
 					openDirectory(bricked_tabs[bricked_active_tab].path, 0);
 					bricked_cache_dirty = 1;
@@ -3193,6 +3193,26 @@ int main (int argc, char *argv[]) {
 					BrickedUI_onViewSwitch(top->selected);
 					BrickedUI_playSFX(BRICKED_SFX_TAB);
 					dirty = 1;
+				}
+				else if (total > 0 && top->alphas->count > 1 && PAD_justRepeated(BTN_L1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
+					// BrickedUI: L1 hops to previous letter in the list
+					Entry* ce = top->entries->items[selected];
+					int ai = ce->alpha - 1;
+					if (ai < 0) ai = top->alphas->count - 1;
+					selected = top->alphas->items[ai];
+					top->start = selected;
+					top->end = MIN(total, top->start + MAIN_ROW_COUNT);
+					if (top->end - top->start < MAIN_ROW_COUNT && total >= MAIN_ROW_COUNT) top->start = total - MAIN_ROW_COUNT;
+				}
+				else if (total > 0 && top->alphas->count > 1 && PAD_justRepeated(BTN_R1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) {
+					// BrickedUI: R1 hops to next letter in the list
+					Entry* ce = top->entries->items[selected];
+					int ai = ce->alpha + 1;
+					if (ai >= top->alphas->count) ai = 0;
+					selected = top->alphas->items[ai];
+					top->start = selected;
+					top->end = MIN(total, top->start + MAIN_ROW_COUNT);
+					if (top->end - top->start < MAIN_ROW_COUNT && total >= MAIN_ROW_COUNT) top->start = total - MAIN_ROW_COUNT;
 				}
 				else if (total>0) {
 					if (bricked_view_mode == BRICKED_VIEW_SHELF) {
@@ -3283,8 +3303,8 @@ int main (int argc, char *argv[]) {
 				if (dirty && total>0)
 					readyResume(entry);
 
-				if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_R2)) {
-					// BrickedUI: R2 toggles Favorite on selected game
+				if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_FN1)) {
+					// BrickedUI: FN1 toggles Favorite on selected game
 					BrickedUI_toggleFavorite(entry->path);
 					if (exactMatch(top->path, FAUX_FAVS_PATH)) {
 						Directory* old_top = top;
