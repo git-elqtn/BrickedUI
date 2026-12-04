@@ -67,13 +67,15 @@ static uint32_t art_cache_clock = 0;
 
 static BrickedThemeId cur_theme = BRICKED_THEME_HAMMER;
 static int sfx_enabled = 1;
+static int led_mode = 1;       // 0=Off, 1=Theme, 2=Breath, 3=Rainbow, 4=Warm
+static int led_brightness = 60; // 20..100
 
 static SDL_Surface* gba_fb = NULL;
 static SDL_Surface* bezel_surf = NULL;
 static int bezel_tried = 0;
 static int bezel_drawn = 0;
 static SDL_Surface* bezel_last_target = NULL;
-static uint32_t last_led_col = 0xFFFFFFFFu;
+static uint32_t last_led_state = 0xFFFFFFFFu;
 
 // Hammer Metal 240x160 Volume / Brightness HUD state
 static int hud_mode = 0;       // 0=hidden, 1=brightness, 2=volume
@@ -597,10 +599,13 @@ static SDL_Surface* getCachedArt(const char* art_path) {
 static void loadPrefs(void) {
 	FILE* f = fopen(BRICKED_PREFS_FILE, "r");
 	if (!f) return;
-	int t = 0, s = 1;
-	if (fscanf(f, "%d %d", &t, &s) >= 1) {
+	int t = 0, s = 1, lm = 1, lb = 60;
+	int n = fscanf(f, "%d %d %d %d", &t, &s, &lm, &lb);
+	if (n >= 1) {
 		if (t >= 0 && t < BRICKED_THEME_COUNT) cur_theme = (BrickedThemeId)t;
-		sfx_enabled = s ? 1 : 0;
+		if (n >= 2) sfx_enabled = s ? 1 : 0;
+		if (n >= 3 && lm >= 0 && lm <= 4) led_mode = lm;
+		if (n >= 4 && lb >= 20 && lb <= 100) led_brightness = lb;
 	}
 	fclose(f);
 }
@@ -608,7 +613,7 @@ static void loadPrefs(void) {
 static void savePrefs(void) {
 	FILE* f = fopen(BRICKED_PREFS_FILE, "w");
 	if (!f) return;
-	fprintf(f, "%d %d\n", (int)cur_theme, sfx_enabled ? 1 : 0);
+	fprintf(f, "%d %d %d %d\n", (int)cur_theme, sfx_enabled ? 1 : 0, led_mode, led_brightness);
 	fclose(f);
 }
 
@@ -703,7 +708,7 @@ void BrickedUI_init(void) {
 	if (!gba_fb) gba_fb = SDL_CreateRGBSurfaceWithFormat(0, 240, 160, 32, SDL_PIXELFORMAT_ARGB8888);
 	bezel_drawn = 0;
 	bezel_last_target = NULL;
-	last_led_col = 0xFFFFFFFFu;
+	last_led_state = 0xFFFFFFFFu;
 	loadPrefs();
 	loadFavs();
 	loadStatusDB();
@@ -781,18 +786,76 @@ const char* BrickedUI_statusTagLabel(BrickedStatusTag tag) {
 	}
 }
 
-void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct) {
-	uint32_t col = accent_rgb;
-	if (CFG_getMuteLEDs()) col = 0x000000u;
-	else if (battery_pct > 0 && battery_pct <= 15) col = 0xE86820;
-	else if (has_paused_game) col = THEMES[cur_theme].accent;
-	col &= 0xFFFFFFu;
-	if (col == last_led_col) return; // throttled: only write sysfs when color actually changes
-	last_led_col = col;
-	FILE* f = fopen("/sys/class/led_anim/effect_rgb_hex_lr", "w");
+int BrickedUI_getLedMode(void) { return led_mode; }
+void BrickedUI_setLedMode(int mode) {
+	if (mode < 0) mode = 4;
+	if (mode > 4) mode = 0;
+	led_mode = mode;
+	last_led_state = 0xFFFFFFFFu;
+	savePrefs();
+}
+const char* BrickedUI_getLedModeName(int mode) {
+	switch (mode) {
+		case 0: return "Off";
+		case 1: return "Theme";
+		case 2: return "Breath";
+		case 3: return "Rainbow";
+		case 4: return "Warm";
+		default: return "Off";
+	}
+}
+int BrickedUI_getLedBrightness(void) { return led_brightness; }
+void BrickedUI_setLedBrightness(int pct) {
+	if (pct < 20) pct = 20;
+	if (pct > 100) pct = 100;
+	led_brightness = pct;
+	last_led_state = 0xFFFFFFFFu;
+	savePrefs();
+}
+
+static void writeSysfsStr(const char* path, const char* val) {
+	FILE* f = fopen(path, "w");
 	if (!f) return;
-	fprintf(f, "%06X\n", col);
+	fputs(val, f);
 	fclose(f);
+}
+
+void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct) {
+	(void)accent_rgb;
+	int muted = CFG_getMuteLEDs() || (led_mode == 0);
+	int brt = muted ? 0 : led_brightness;
+	int eff = (led_mode == 2) ? 5 : ((led_mode == 3) ? 6 : 4); // 4=solid, 5=breath, 6=rainbow
+	uint32_t col = (led_mode == 4) ? 0xFFE4B8u : THEMES[cur_theme].accent;
+	if (!muted && battery_pct > 0 && battery_pct <= 15) col = 0xE86820u;
+	else if (!muted && has_paused_game && led_mode != 4) col = THEMES[cur_theme].accentHi;
+	col &= 0xFFFFFFu;
+
+	uint32_t state = (col ^ ((uint32_t)brt << 24) ^ ((uint32_t)eff << 17) ^ ((uint32_t)led_mode << 12));
+	if (state == last_led_state) return;
+	last_led_state = state;
+
+	char bbuf[16], cbuf[16], ebuf[8];
+	snprintf(bbuf, sizeof(bbuf), "%d\n", brt);
+	snprintf(cbuf, sizeof(cbuf), "%06X\n", col);
+	snprintf(ebuf, sizeof(ebuf), "%d\n", eff);
+
+	writeSysfsStr("/sys/class/led_anim/max_scale", bbuf);
+	writeSysfsStr("/sys/class/led_anim/max_scale_lr", bbuf);
+	writeSysfsStr("/sys/class/led_anim/max_scale_f1f2", bbuf);
+	if (brt > 0) {
+		static const char* zones[4] = { "m", "lr", "f1", "f2" };
+		for (int i = 0; i < 4; i++) {
+			char p[64];
+			snprintf(p, sizeof(p), "/sys/class/led_anim/effect_cycles_%s", zones[i]);
+			writeSysfsStr(p, "-1\n");
+			snprintf(p, sizeof(p), "/sys/class/led_anim/effect_duration_%s", zones[i]);
+			writeSysfsStr(p, "1500\n");
+			snprintf(p, sizeof(p), "/sys/class/led_anim/effect_rgb_hex_%s", zones[i]);
+			writeSysfsStr(p, cbuf);
+			snprintf(p, sizeof(p), "/sys/class/led_anim/effect_%s", zones[i]);
+			writeSysfsStr(p, ebuf);
+		}
+	}
 }
 
 void BrickedUI_onNavigate(int dir, int view_mode) {
@@ -1256,21 +1319,24 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 	}
 
 	if (cfg->tab == 0) {
-		char brt_s[16], tmp_s[16], vol_s[16];
+		char brt_s[16], tmp_s[16], vol_s[16], led_b[16];
 		snprintf(brt_s, sizeof(brt_s), "< %d/10 >", cfg->brightness);
 		snprintf(tmp_s, sizeof(tmp_s), "< %d/40 >", cfg->colortemp);
 		snprintf(vol_s, sizeof(vol_s), "< %d/20 >", cfg->volume);
-		const char* labels[7] = { "Shell Theme", "UI Sound SFX", "Home Layout", "Art Style", "Brightness", "Color Temp", "Volume" };
-		const char* vals[7] = {
+		snprintf(led_b, sizeof(led_b), "< %d%% >", led_brightness);
+		const char* labels[9] = { "Shell Theme", "UI Sound SFX", "Home Layout", "Art Style", "Brightness", "Color Temp", "Volume", "Ambient Lights", "LED Brightness" };
+		const char* vals[9] = {
 			THEMES[cur_theme].name,
 			sfx_enabled ? "ON" : "OFF",
 			view_mode == BRICKED_VIEW_SHELF ? "Shelf" : "List",
 			cart_mode ? "Cartridge" : "Box Art",
 			brt_s,
 			tmp_s,
-			vol_s
+			vol_s,
+			BrickedUI_getLedModeName(led_mode),
+			led_b
 		};
-		drawSettingsRows240(s, x, y, w, labels, vals, 7, cfg->idx, th);
+		drawSettingsRows240(s, x, y, w, labels, vals, 9, cfg->idx, th);
 	} else if (cfg->tab == 1) {
 		char st_b[12], sl_b[12];
 		const char* fmt_names[3] = { "NextUI", "RetroArch", "Legacy" };
@@ -1887,6 +1953,64 @@ void BrickedUI_renderOptionsList(SDL_Surface* target,
 	const char* ok[] = { "A", "LR", "B" };
 	const char* ol[] = { "Select", "Change", "Back" };
 	drawBottomBar(gba_fb, ok, ol, 3, mood, 0);
+	drawHudOverlay240(gba_fb);
+	present240x160(target);
+}
+
+void BrickedUI_renderMessageBox(SDL_Surface* target,
+                                const char* title,
+                                const char* message,
+                                const char* btn_key,
+                                const char* btn_label) {
+	if (!target) return;
+	if (!gba_fb) gba_fb = SDL_CreateRGBSurfaceWithFormat(0, 240, 160, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!gba_fb) return;
+	const BrickedTheme* th = &THEMES[cur_theme];
+	uint32_t moodLight = 0xBCECD2;
+	uint32_t mood = pickGameMood(NULL, &moodLight, NULL, NULL);
+	drawHardwareBg(gba_fb, mood, moodLight, 0);
+
+	int x = 18, y = 26, w = 204, h = 98;
+	pxNotchedRect(gba_fb, x + 2, y + 2, w, h, th->shadow);
+	drawSculptedFrame(gba_fb, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
+	fillRect(gba_fb, x + 2, y + 2, w - 4, 14, mood);
+	drawVWFClipped(gba_fb, (title && title[0]) ? title : "BrickedUI", x + 8, y + 5, w - 16, 0xFFFFFF, 1);
+
+	// Word-wrap message cleanly into up to 6 lines
+	const char* p = message ? message : "";
+	int ly = y + 23;
+	int maxW = w - 18;
+	for (int line_i = 0; line_i < 6 && *p; line_i++) {
+		char line[96] = {0};
+		int len = 0;
+		while (*p && *p != '\n' && len < 90) {
+			line[len++] = *p++;
+			line[len] = '\0';
+			if (measureVWF(line, 0) > maxW) {
+				int sp = len - 1;
+				while (sp > 0 && line[sp] != ' ') sp--;
+				if (sp > 0) {
+					p -= (len - sp - 1);
+					line[sp] = '\0';
+				} else {
+					p--;
+					line[--len] = '\0';
+				}
+				break;
+			}
+		}
+		if (*p == '\n') p++;
+		while (*p == ' ') p++;
+		if (line[0]) {
+			int lw = measureVWF(line, 0);
+			drawVWF(gba_fb, line, x + (w - lw) / 2, ly, th->ink, 0);
+		}
+		ly += 11;
+	}
+
+	const char* mk[] = { (btn_key && btn_key[0]) ? btn_key : "A" };
+	const char* ml[] = { (btn_label && btn_label[0]) ? btn_label : "OK" };
+	drawBottomBar(gba_fb, mk, ml, 1, mood, 0);
 	drawHudOverlay240(gba_fb);
 	present240x160(target);
 }

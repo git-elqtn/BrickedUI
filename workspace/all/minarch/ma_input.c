@@ -241,8 +241,22 @@ void input_poll_callback(void) {
 	}
 	static int r2_ff_active = 0;
 	if (!r2_bound) {
-		if (PAD_isPressed(BTN_R2) && !r2_ff_active) { r2_ff_active = 1; setFastForward(1); }
-		else if (!PAD_isPressed(BTN_R2) && r2_ff_active) { r2_ff_active = 0; if (!ff_toggled) setFastForward(0); }
+		if (PAD_isPressed(BTN_R2) && !r2_ff_active) { r2_ff_active = 1; ff_hold_active = 1; setFastForward(1); }
+		else if (!PAD_isPressed(BTN_R2) && r2_ff_active) { r2_ff_active = 0; ff_hold_active = 0; if (!ff_toggled) setFastForward(0); }
+	}
+	// BrickedUI: While Fast-Forward is active, FN1 / FN2 step FF speed down / up (2x, 3x, 4x, 6x, 8x)
+	if (fast_forward) {
+		static const int ff_steps[5] = { 1, 2, 3, 5, 7 }; // 2x, 3x, 4x, 6x, 8x
+		int delta = PAD_justPressed(BTN_FN2) ? 1 : (PAD_justPressed(BTN_FN1) ? -1 : 0);
+		if (delta != 0) {
+			int ci = 2; // default 4x
+			for (int k = 0; k < 5; k++) if (ff_steps[k] == max_ff_speed) { ci = k; break; }
+			ci += delta;
+			if (ci < 0) ci = 0;
+			if (ci > 4) ci = 4;
+			max_ff_speed = ff_steps[ci];
+			config.frontend.options[FE_OPT_MAXFF].value = max_ff_speed;
+		}
 	}
 
 	buttons = 0;

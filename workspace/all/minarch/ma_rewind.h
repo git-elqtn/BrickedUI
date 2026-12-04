@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <pthread.h>
 
-#define MINARCH_DEFAULT_REWIND_ENABLE           0
+#define MINARCH_DEFAULT_REWIND_ENABLE           1
 #define MINARCH_DEFAULT_REWIND_BUFFER_MB        64
 #define MINARCH_DEFAULT_REWIND_GRANULARITY      16
 #define MINARCH_DEFAULT_REWIND_AUDIO            0

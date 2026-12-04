@@ -2888,7 +2888,7 @@ int main (int argc, char *argv[]) {
 					}
 				}
 				else {
-					static const int tab_rows[5] = { 7, 10, 6, 3, 1 };
+					static const int tab_rows[5] = { 9, 10, 6, 3, 1 };
 					int max_rows = (bricked_cfg.tab >= 0 && bricked_cfg.tab < 5) ? tab_rows[bricked_cfg.tab] : 1;
 					if (PAD_justPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
 						bricked_cfg.tab = (bricked_cfg.tab + 4) % 5;
@@ -2952,6 +2952,17 @@ int main (int argc, char *argv[]) {
 								if (nv > 20) nv = 20;
 								SetVolume(nv);
 								bricked_cfg.volume = nv;
+								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
+							}
+							else if (bricked_cfg.idx == 7) {
+								BrickedUI_setLedMode(BrickedUI_getLedMode() + (is_l ? -1 : 1));
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 8) {
+								int lb = BrickedUI_getLedBrightness() + (is_l ? -20 : 20);
+								if (lb < 20) lb = 20;
+								if (lb > 100) lb = 100;
+								BrickedUI_setLedBrightness(lb);
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
 						}

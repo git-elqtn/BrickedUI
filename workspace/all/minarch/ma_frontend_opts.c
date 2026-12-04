@@ -3,6 +3,7 @@
 #include "ma_cheats.h"
 #include "ra_integration.h"
 #include "notification.h"
+#include "../nextui/brickedui_theme.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -10,7 +11,9 @@
 #include <libgen.h>
 
 int Menu_messageWithFont(char* message, char** pairs, TTF_Font* f) {
-	GFX_setMode(MODE_MAIN);
+	(void)f;
+	const char* btn_key = (pairs && pairs[0]) ? pairs[0] : "A";
+	const char* btn_lbl = (pairs && pairs[0] && pairs[1]) ? pairs[1] : "OK";
 	int dirty = 1;
 	while (1) {
 		GFX_startFrame();
@@ -20,18 +23,17 @@ int Menu_messageWithFont(char* message, char** pairs, TTF_Font* f) {
 
 		PWR_update(&dirty, NULL, Menu_beforeSleep, Menu_afterSleep);
 
-
-		GFX_clear(screen);
-		GFX_blitMessage(f, message, screen, &(SDL_Rect){SCALE1(PADDING),SCALE1(PADDING),screen->w-SCALE1(2*PADDING),screen->h-SCALE1(PILL_SIZE+PADDING)});
-		GFX_blitButtonGroup(pairs, 0, screen, 1);
-		GFX_flip(screen);
-		dirty = 0;
-
+		if (dirty) {
+			BrickedUI_renderMessageBox(screen, "BrickedUI", message, btn_key, btn_lbl);
+			GFX_flip(screen);
+			dirty = 0;
+		} else {
+			GFX_delay();
+		}
 
 		hdmimon();
 	}
-	GFX_setMode(MODE_MENU);
-	return MENU_CALLBACK_NOP; // TODO: this should probably be an arg
+	return MENU_CALLBACK_NOP;
 }
 
 int Menu_message(char* message, char** pairs) {

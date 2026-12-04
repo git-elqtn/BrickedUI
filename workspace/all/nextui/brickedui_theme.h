@@ -124,6 +124,13 @@ BrickedThemeId BrickedUI_getTheme(void);
 void BrickedUI_cycleTheme(void);
 const char* BrickedUI_getThemeName(BrickedThemeId id);
 
+// Persistent TrimUI Brick Ambient RGB Lights (0=Off, 1=Theme, 2=Breath, 3=Rainbow, 4=Warm)
+int  BrickedUI_getLedMode(void);
+void BrickedUI_setLedMode(int mode);
+const char* BrickedUI_getLedModeName(int mode);
+int  BrickedUI_getLedBrightness(void);
+void BrickedUI_setLedBrightness(int pct);
+
 // Persistent Favorites (bricked_favorites.txt)
 int  BrickedUI_isFavorite(const char* rom_path);
 int  BrickedUI_toggleFavorite(const char* rom_path);
@@ -192,6 +199,13 @@ void BrickedUI_renderOptionsList(SDL_Surface* target,
                                  int selected,
                                  const char* desc,
                                  int await_input);
+
+// Renders any in-game confirmation/alert prompt in our 240x160 Hammer Metal theme
+void BrickedUI_renderMessageBox(SDL_Surface* target,
+                                const char* title,
+                                const char* message,
+                                const char* btn_key,
+                                const char* btn_label);
 
 // On-screen keyboard character lookup helper (shared between renderer & input)
 char BrickedUI_kbChar(int shift, int row, int col);
