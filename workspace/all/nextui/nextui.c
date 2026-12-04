@@ -2788,20 +2788,15 @@ int main (int argc, char *argv[]) {
 					bricked_slot_idx = 0;
 					dirty = 1;
 				}
-				else if (bricked_view_mode == BRICKED_VIEW_SHELF && PAD_justPressed(BTN_X)) {
-					// BrickedUI: X toggles Box Art <-> Physical GBA Cartridge in Shelf View
+				else if (PAD_justPressed(BTN_X)) {
+					// BrickedUI: X toggles Box Art <-> Physical GBA Cartridge in both Shelf & List views
 					bricked_cart_mode = !bricked_cart_mode;
-					dirty = 1;
-				}
-				else if (bricked_view_mode == BRICKED_VIEW_LIST && total>0 && can_resume && PAD_justReleased(BTN_RESUME)) {
-					should_resume = 1;
-					Entry_open(entry);
 					dirty = 1;
 				}
 				else if (total>0 && entry && PAD_justPressed(BTN_A)) {
 					Entry_open(entry);
 					if(entry->type == ENTRY_DIR) {
-						animationdirection = (bricked_view_mode == BRICKED_VIEW_LIST) ? SLIDE_LEFT : ANIM_NONE;
+						animationdirection = ANIM_NONE;
 						total = top->entries->count;
 					}
 					dirty = 1;
@@ -2810,7 +2805,7 @@ int main (int argc, char *argv[]) {
 				}
 				else if (PAD_justPressed(BTN_B) && stack->count>1) {
 					closeDirectory();
-					animationdirection = (bricked_view_mode == BRICKED_VIEW_LIST) ? SLIDE_RIGHT : ANIM_NONE;
+					animationdirection = ANIM_NONE;
 					total = top->entries->count;
 					dirty = 1;
 
@@ -3150,286 +3145,57 @@ int main (int argc, char *argv[]) {
 				switcherSur = GFX_captureRendererToSurface();
 				lastScreen = SCREEN_GAMESWITCHER;
 			}
-			else { // if currentscreen == SCREEN_GAMELIST
-				if (bricked_view_mode == BRICKED_VIEW_SHELF) {
-					GFX_clearLayers(LAYER_ALL);
-					is_scrolling = 0;
-					BrickedShelfItem* shelf_items = (total > 0) ? calloc((size_t)total, sizeof(BrickedShelfItem)) : NULL;
-					char (*art_paths)[512] = (total > 0) ? calloc((size_t)total, 512) : NULL;
-					if (shelf_items && art_paths) {
-						for (int i = 0; i < total; i++) {
-							Entry* se = top->entries->items[i];
-							shelf_items[i].title = se->name;
-							shelf_items[i].path = se->path;
-							shelf_items[i].is_dir = (se->type == ENTRY_DIR);
-							char pcopy[512];
-							strncpy(pcopy, se->path, sizeof(pcopy) - 1); pcopy[sizeof(pcopy) - 1] = '\0';
-							char* slash = strrchr(pcopy, '/');
-							if (slash) {
-								*slash = '\0';
-								char stem[256];
-								strncpy(stem, slash + 1, sizeof(stem) - 1); stem[sizeof(stem) - 1] = '\0';
-								char* dot = strrchr(stem, '.');
-								if (dot) *dot = '\0';
-								snprintf(art_paths[i], 512, "%s/.media/%s.png", pcopy, stem);
-								shelf_items[i].art_path = art_paths[i];
-							}
+			else { // if currentscreen == SCREEN_GAMELIST — exact 240x160 Hammer Metal UI (4x + GBA Bezel)
+				GFX_clearLayers(LAYER_ALL);
+				is_scrolling = 0;
+				BrickedShelfItem* shelf_items = (total > 0) ? calloc((size_t)total, sizeof(BrickedShelfItem)) : NULL;
+				char (*art_paths)[512] = (total > 0) ? calloc((size_t)total, 512) : NULL;
+				if (shelf_items && art_paths) {
+					for (int i = 0; i < total; i++) {
+						Entry* se = top->entries->items[i];
+						shelf_items[i].title = se->name;
+						shelf_items[i].path = se->path;
+						shelf_items[i].is_dir = (se->type == ENTRY_DIR);
+						char pcopy[512];
+						strncpy(pcopy, se->path, sizeof(pcopy) - 1); pcopy[sizeof(pcopy) - 1] = '\0';
+						char* slash = strrchr(pcopy, '/');
+						if (slash) {
+							*slash = '\0';
+							char stem[256];
+							strncpy(stem, slash + 1, sizeof(stem) - 1); stem[sizeof(stem) - 1] = '\0';
+							char* dot = strrchr(stem, '.');
+							if (dot) *dot = '\0';
+							snprintf(art_paths[i], 512, "%s/.media/%s.png", pcopy, stem);
+							shelf_items[i].art_path = art_paths[i];
 						}
 					}
-					BrickedUI_drawShelfView(screen, top->name, shelf_items, total, top->selected,
-					                        bricked_cart_mode, bricked_suspended_rom[0] != '\0',
-					                        0x22A062, fontMutex);
-					free(shelf_items);
-					free(art_paths);
-					GFX_blitHardwareGroup(screen, show_setting);
-					BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', 100);
-					drawBrickedPausedDock(screen);
-					if (bricked_just_shrunk && bricked_suspended_surf && CFG_getMenuTransitions()) {
-						SDL_Rect card, shot;
-						getBrickedDockRect(&card, &shot);
-						GFX_animateSurface(bricked_suspended_surf, 0, 0, shot.x, shot.y, shot.w, shot.h, 160, 255, 255, LAYER_THUMBNAIL);
-						bricked_just_shrunk = 0;
-					}
-					if (show_setting && !GetHDMI()) GFX_blitHardwareHints(screen, show_setting);
-					else if (bricked_suspended_rom[0]) GFX_blitButtonGroup((char*[]){ "HOLD MENU","RESUME", NULL }, 0, screen, 0);
-					else GFX_blitButtonGroup((char*[]){ BTN_SLEEP==BTN_POWER?"POWER":"MENU", BTN_SLEEP==BTN_POWER||simple_mode?"SLEEP":"INFO", NULL }, 0, screen, 0);
-					if (total > 0) {
-						if (stack->count > 1) GFX_blitButtonGroup((char*[]){ "B","BACK", "A","PLAY", NULL }, 1, screen, 1);
-						else GFX_blitButtonGroup((char*[]){ "A","OPEN", NULL }, 0, screen, 1);
-					} else if (stack->count > 1) {
-						GFX_blitButtonGroup((char*[]){ "B","BACK", NULL }, 0, screen, 1);
-					}
 				}
-				else {
-				// background and game art file path stuff
-				Entry* entry = top->entries->items[top->selected];
-				assert(entry);
-				char tmp_path[MAX_PATH];
-				strncpy(tmp_path, entry->path, sizeof(tmp_path) - 1);
-				tmp_path[sizeof(tmp_path) - 1] = '\0';
-
-				char* res_name = strrchr(tmp_path, '/');
-				if (res_name) res_name++;
-
-				char path_copy[1024];
-				strncpy(path_copy, entry->path, sizeof(path_copy) - 1);
-				path_copy[sizeof(path_copy) - 1] = '\0';
-
-				char* rompath = dirname(path_copy);
-
-				char res_copy[1024];
-				strncpy(res_copy, res_name, sizeof(res_copy) - 1);
-				res_copy[sizeof(res_copy) - 1] = '\0';
-
-				char* dot = strrchr(res_copy, '.');
-				if (dot) *dot = '\0';
-
-				static int lastType = -1;
-
-				// this is only a choice on the root folder
-				list_show_entry_names = stack->count > 1 || CFG_getShowFolderNamesAtRoot();
-
-				// load folder background
-				char defaultBgPath[512];
-				snprintf(defaultBgPath, sizeof(defaultBgPath), SDCARD_PATH "/bg.png");
-
-				if(((entry->type == ENTRY_DIR || entry->type == ENTRY_ROM) && CFG_getRomsUseFolderBackground())) {
-					char *newBg = entry->type == ENTRY_DIR ? entry->path:rompath;
-					if((strcmp(newBg, folderBgPath) != 0 || lastType != entry->type) && sizeof(folderBgPath) != 1) {
-						lastType = entry->type;
-						char tmppath[512];
-						strncpy(folderBgPath, newBg, sizeof(folderBgPath) - 1);
-						if (entry->type == ENTRY_DIR)
-							snprintf(tmppath, sizeof(tmppath), "%s/.media/bg.png", folderBgPath);
-						else if (entry->type == ENTRY_ROM)
-							snprintf(tmppath, sizeof(tmppath), "%s/.media/bglist.png", folderBgPath);
-						if(!exists(tmppath)) {
-							// Safeguard: If no background is available, still render the text to leave the user a way out
-							list_show_entry_names = true;
-							snprintf(tmppath, sizeof(tmppath), defaultBgPath, folderBgPath);
-						}
-						startLoadFolderBackground(tmppath, onBackgroundLoaded, NULL);
-					}
+				char slot_emu[256] = {0};
+				const char* slot_rf = NULL;
+				if (bricked_slots_open && total > 0) {
+					Entry* slot_e = top->entries->items[top->selected];
+					getEmuName(slot_e->path, slot_emu);
+					const char* rf = strrchr(slot_e->path, '/');
+					slot_rf = rf ? (rf + 1) : slot_e->path;
 				}
-				else if(strcmp(defaultBgPath, folderBgPath) != 0 && exists(defaultBgPath)) {
-					strncpy(folderBgPath, defaultBgPath, sizeof(folderBgPath) - 1);
-					startLoadFolderBackground(defaultBgPath, onBackgroundLoaded, NULL);
-				}
-				else {
-					// Safeguard: If no background is available, still render the text to leave the user a way out
-					list_show_entry_names = true;
-				}
-				// load game thumbnails
-				if (total > 0) {
-					if(CFG_getShowGameArt()) {
-						char thumbpath[1024];
-						snprintf(thumbpath, sizeof(thumbpath), "%s/.media/%s.png", rompath, res_copy);
-						had_thumb = 0;
-						startLoadThumb(thumbpath, onThumbLoaded, NULL);
-						int max_w = (int)(screen->w - (screen->w * CFG_getGameArtWidth()));
-						int max_h = (int)(screen->h * 0.6);
-						int new_w = max_w;
-						int new_h = max_h;
-						if(exists(thumbpath)) {
-							ox = (int)(max_w) - SCALE1(BUTTON_MARGIN*5);
-							had_thumb = 1;
-						}
-						else
-							ox = screen->w;
-					}
-				}
-
-				// buttons
-				if (show_setting && !GetHDMI()) GFX_blitHardwareHints(screen, show_setting);
-				else if (bricked_suspended_rom[0]) GFX_blitButtonGroup((char*[]){ "HOLD MENU","RESUME",  NULL }, 0, screen, 0);
-				else if (can_resume) GFX_blitButtonGroup((char*[]){ "X","RESUME",  NULL }, 0, screen, 0);
-				else GFX_blitButtonGroup((char*[]){
-					BTN_SLEEP==BTN_POWER?"POWER":"MENU",
-					BTN_SLEEP==BTN_POWER||simple_mode?"SLEEP":"INFO",
-					NULL }, 0, screen, 0);
-
-				// BrickedUI Hammer Metal chrome, status badge & LED sync
-				{
-					const char* st_lbl = (total > 0 && entry) ? BrickedUI_statusTagLabel(BrickedUI_getStatusTag(entry->path)) : NULL;
-					BrickedUI_drawHammerChrome(screen, 0x22A062, had_thumb, st_lbl, fontMutex);
-					BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', 100);
-				}
-				drawBrickedPausedDock(screen);
+				int is_chg = 0, bat_pct = 100;
+				PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
+				BrickedUI_renderHome(screen, bricked_view_mode, top->name, shelf_items, total, top->selected,
+				                     bricked_cart_mode, bricked_suspended_surf, NULL,
+				                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, bat_pct);
+				free(shelf_items);
+				free(art_paths);
+				BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', bat_pct);
 				if (bricked_just_shrunk && bricked_suspended_surf && CFG_getMenuTransitions()) {
 					SDL_Rect card, shot;
 					getBrickedDockRect(&card, &shot);
 					GFX_animateSurface(bricked_suspended_surf, 0, 0, shot.x, shot.y, shot.w, shot.h, 160, 255, 255, LAYER_THUMBNAIL);
 					bricked_just_shrunk = 0;
 				}
-
-				if (total==0) {
-					if (stack->count>1) {
-						GFX_blitButtonGroup((char*[]){ "B","BACK",  NULL }, 0, screen, 1);
-					}
+				if (show_setting && !GetHDMI()) {
+					GFX_blitHardwareGroup(screen, show_setting);
+					GFX_blitHardwareHints(screen, show_setting);
 				}
-				else {
-					if (stack->count>1) {
-						GFX_blitButtonGroup((char*[]){ "B","BACK", "A","OPEN", NULL }, 1, screen, 1);
-					}
-					else {
-						GFX_blitButtonGroup((char*[]){ "A","OPEN", NULL }, 0, screen, 1);
-					}
-				}
-
-				// list
-				if (total > 0) {
-					selected_row = top->selected - top->start;
-					previousY = previous_row * PILL_SIZE;
-					targetY = selected_row * PILL_SIZE;
-					SDL_Color text_color = uintToColour(THEME_COLOR4_255); // list text color
-					for (int i = top->start, j = 0; i < top->end; i++, j++) {
-						Entry* entry = top->entries->items[i];
-						char* entry_name = entry->name;
-						char* entry_unique = entry->unique;
-						int available_width = MAX(0,(had_thumb ? ox + SCALE1(BUTTON_MARGIN) : screen->w - SCALE1(BUTTON_MARGIN)) - SCALE1(PADDING * 2));
-						bool row_is_selected = (j == selected_row);
-						bool row_is_top = (i == top->start);
-						bool row_has_moved = (previous_row != selected_row || previous_depth != stack->count);
-						if (row_is_top && !(had_thumb))
-							available_width -= ow;
-
-						trimSortingMeta(&entry_name);
-						if (entry_unique) // Only render if a unique name exists
-							trimSortingMeta(&entry_unique);
-
-						char display_name[256];
-						int text_width = GFX_getTextWidth(font.large, entry_unique ? entry_unique : entry_name, display_name, available_width, SCALE1(BUTTON_PADDING * 2));
-						int max_width = MIN(available_width, text_width);
-
-						// This spaghetti is preventing white text on white pill when volume/color temp is shown,
-						// dont ask me why. This all needs to get tossed out and redone properly later.
-						SDL_Color text_color = uintToColour(THEME_COLOR4_255);
-						int notext = 0;
-						if(!row_has_moved && row_is_selected) {
-							text_color = uintToColour(THEME_COLOR5_255);
-							notext = 1;
-						}
-
-						SDL_LockMutex(fontMutex);
-						SDL_Surface* text = TTF_RenderUTF8_Blended(font.large, entry_name, text_color);
-						SDL_Surface* text_unique = TTF_RenderUTF8_Blended(font.large, display_name, COLOR_DARK_TEXT);
-						SDL_UnlockMutex(fontMutex);
-						// TODO: Use actual font metrics to center, this only works in simple cases
-						const int text_offset_y = (SCALE1(PILL_SIZE) - text->h + 1) >> 1;
-						if (row_is_selected) {
-							is_scrolling = list_show_entry_names && GFX_textShouldScroll(font.large,display_name, max_width - SCALE1(BUTTON_PADDING*2), fontMutex);
-							GFX_resetScrollText();
-							bool should_animate = previous_depth == stack->count;
-							SDL_LockMutex(animMutex);
-							if(globalpill) {
-								SDL_FreeSurface(globalpill);
-								globalpill=NULL;
-							}
-							globalpill = SDL_CreateRGBSurfaceWithFormat(SDL_SWSURFACE, max_width, SCALE1(PILL_SIZE), FIXED_DEPTH, screen->format->format);
-							GFX_blitPillDark(ASSET_WHITE_PILL, globalpill, &(SDL_Rect){0,0, max_width, SCALE1(PILL_SIZE)});
-							globallpillW =  max_width;
-							SDL_UnlockMutex(animMutex);
-							updatePillTextSurface(entry_name, max_width, uintToColour(THEME_COLOR5_255));
-							AnimTask* task = malloc(sizeof(AnimTask));
-							task->startX = SCALE1(BUTTON_MARGIN);
-							task->startY = SCALE1(previousY+PADDING);
-							task->targetX = SCALE1(BUTTON_MARGIN);
-							task->targetY = SCALE1(targetY+PADDING);
-							task->targetTextY = SCALE1(PADDING + targetY) + text_offset_y;
-							pilltargetTextY = task->targetTextY;
-							task->move_w = max_width;
-							task->move_h = SCALE1(PILL_SIZE);
-							task->frames = should_animate && CFG_getMenuAnimations() ? 3:1;
-							task->entry_name = strdup(notext ? " " : entry_name);
-							animPill(task);
-						}
-						SDL_Rect text_rect = { 0, 0, max_width - SCALE1(BUTTON_PADDING*2), text->h };
-						SDL_Rect dest_rect = { SCALE1(BUTTON_MARGIN + BUTTON_PADDING), SCALE1(PADDING + (j * PILL_SIZE)) + text_offset_y };
-
-						if(list_show_entry_names) {
-							SDL_BlitSurface(text_unique, &text_rect, screen, &dest_rect);
-							SDL_BlitSurface(text, &text_rect, screen, &dest_rect);
-						}
-						SDL_FreeSurface(text_unique); // Free after use
-						SDL_FreeSurface(text); // Free after use
-					}
-					if(lastScreen==SCREEN_GAMESWITCHER) {
-						if(switcherSur) {
-							// update cpu surface here first
-							GFX_clearLayers(LAYER_ALL);
-							folderbgchanged=1;
-
-							GFX_flipHidden();
-							GFX_animateSurface(switcherSur,0,0,0,0-screen->h,screen->w,screen->h,CFG_getMenuTransitions() ? 100:20,255,255,LAYER_BACKGROUND);
-							animationdirection = ANIM_NONE;
-						}
-					}
-					if(lastScreen==SCREEN_OFF) {
-						GFX_animateSurfaceOpacity(blackBG,0,0,screen->w,screen->h,255,0,CFG_getMenuTransitions() ? 200:20,LAYER_THUMBNAIL);
-					}
-
-					previous_row = selected_row;
-					previous_depth = stack->count;
-				}
-				else {
-					// TODO: for some reason screen's dimensions end up being 0x0 in GFX_blitMessage...
-					GFX_blitMessage(font.large, "Empty folder", screen, &(SDL_Rect){0,0,screen->w,screen->h}); //, NULL);
-				}
-				}
-
-				if (bricked_slots_open && total > 0) {
-					Entry* slot_e = top->entries->items[top->selected];
-					char emu_name[256] = {0};
-					getEmuName(slot_e->path, emu_name);
-					const char* rf = strrchr(slot_e->path, '/');
-					rf = rf ? (rf + 1) : slot_e->path;
-					GFX_clearLayers(LAYER_THUMBNAIL);
-					GFX_clearLayers(LAYER_TRANSITION);
-					GFX_clearLayers(LAYER_SCROLLTEXT);
-					BrickedUI_drawSaveStateSheet(screen, emu_name, rf, slot_e->name, bricked_slot_idx, 0x22A062, fontMutex);
-					GFX_blitButtonGroup((char*[]){ "B","CLOSE", "A","LOAD SLOT", NULL }, 1, screen, 1);
-				}
-
 				lastScreen = SCREEN_GAMELIST;
 			}
 
@@ -3486,7 +3252,7 @@ int main (int argc, char *argv[]) {
 				}
 				SDL_UnlockMutex(bgMutex);
 			}
-			else if(lastScreen == SCREEN_GAMELIST && bricked_view_mode == BRICKED_VIEW_LIST && !bricked_slots_open) {
+			else if(0 && lastScreen == SCREEN_GAMELIST) {
 				SDL_LockMutex(bgMutex);
 				if(folderbgchanged) {
 					if(folderbgbmp)
@@ -3536,7 +3302,7 @@ int main (int argc, char *argv[]) {
 				GFX_flip(screen);
 
 			dirty = 0;
-		} else if((bricked_view_mode == BRICKED_VIEW_LIST && !bricked_slots_open) && (getAnimationDraw() || folderbgchanged || thumbchanged || is_scrolling)) {
+		} else if(currentScreen != SCREEN_GAMELIST && (getAnimationDraw() || folderbgchanged || thumbchanged || is_scrolling)) {
 			// honestly this whole thing is here only for the scrolling text, I set it now to run this at 30fps which is enough for scrolling text, should move this to seperate animation function eventually
 			Uint32 now = SDL_GetTicks();
 			Uint32 frame_start = now;

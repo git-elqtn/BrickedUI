@@ -2,9 +2,9 @@
 #define __BRICKEDUI_THEME_H__
 
 #include <stdint.h>
-#include <SDL2/SDL.h>
+#include "sdl.h"
 
-// BrickedUI Hammer Metal Frontend Module (TrimUI Brick / Brick Hammer 1024x768)
+// BrickedUI v6.5 Hammer Metal 240x160 Pixel-Art Frontend (4x Integer -> 960x640 + 1024x768 GBA Bezel)
 typedef enum {
 	BRICKED_VIEW_LIST = 0,
 	BRICKED_VIEW_SHELF = 1,
@@ -36,30 +36,21 @@ const char* BrickedUI_statusTagLabel(BrickedStatusTag tag);
 // TrimUI Brick Hammer hardware RGB LED sync (safe no-op on desktop)
 void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct);
 
-// Hammer Metal CNC anodized chrome & status badge (List View)
-void BrickedUI_drawHammerChrome(SDL_Surface* target, uint32_t accent_rgb,
-                                int has_thumb, const char* status_label,
-                                SDL_mutex* font_mutex);
-
-// Sculpted physical GBA cartridge frame with grip ribs, recess & bottom arrow
-void BrickedUI_drawCartridgeFrame(SDL_Surface* target, SDL_Surface* art,
-                                  SDL_Rect dst, uint32_t shell_rgb);
-
-// Full Hammer Metal horizontal Box Art / Cartridge Shelf Carousel
-void BrickedUI_drawShelfView(SDL_Surface* target,
-                             const char* folder_title,
-                             const BrickedShelfItem* items,
-                             int total,
-                             int selected,
-                             int cart_mode,
-                             int has_paused_dock,
-                             uint32_t accent_rgb,
-                             SDL_mutex* font_mutex);
-
-// Dedicated 3:2 Save-State Screenshot Sheet (slots 0..7)
-void BrickedUI_drawSaveStateSheet(SDL_Surface* target, const char* emu_name,
-                                  const char* rom_file, const char* title,
-                                  int slot_idx, uint32_t accent_rgb,
-                                  SDL_mutex* font_mutex);
+// Renders the exact 240x160 Hammer Metal Shelf or List UI + optional 3:2 Save States sheet,
+// then presents at exact 4x (960x640) inside the 1024x768 brushed-silver GAME BOY ADVANCE bezel.
+void BrickedUI_renderHome(SDL_Surface* target,
+                          BrickedViewMode view_mode,
+                          const char* folder_title,
+                          const BrickedShelfItem* items,
+                          int total,
+                          int selected,
+                          int cart_mode,
+                          SDL_Surface* paused_shot,
+                          const char* paused_title,
+                          int slots_open,
+                          const char* slot_emu,
+                          const char* slot_rom_file,
+                          int slot_idx,
+                          int battery_pct);
 
 #endif
