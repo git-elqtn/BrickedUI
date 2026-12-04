@@ -4,10 +4,13 @@
 #include <stdint.h>
 #include "sdl.h"
 
-// BrickedUI v7.0 Hammer Metal 240x160 Pixel-Art Frontend
-// Locked 60fps spring animations (List + Shelf), 4x integer AGB-001 reflective
-// LCD pixel-grid blit, 4 shell themes, pre-baked SDL2 UI SFX, Favorites,
-// L/R Header Tabs, 3:2 Save States drawer, 4-tab Settings Hub, and GBA Bezel.
+// BrickedUI v7.5 Hammer Metal 240x160 Pixel-Art Frontend
+// Full replacement of stock NextUI menus & HUDs:
+// - Locked 60fps spring animations (List + Shelf)
+// - 4x integer AGB-001 reflective LCD pixel-grid blit + GBA Bezel
+// - Native 240x160 Hammer Metal Volume/Brightness HUD
+// - Native 240x160 Settings Hub (Display + Brightness/Vol | Scrape | Wi-Fi Scan+Keyboard | BT Scan+Pair)
+// - Native 240x160 In-Game Pause Menu AND In-Game Options Submenu renderer
 
 typedef enum {
 	BRICKED_VIEW_LIST = 0,
@@ -53,20 +56,46 @@ typedef struct {
 	int is_dir;
 } BrickedShelfItem;
 
+#define BRICKED_SCAN_MAX 12
+
 typedef struct {
 	int open;
 	int tab;       // 0=Display, 1=Scrape, 2=Wi-Fi, 3=BT
 	int idx;       // cursor row in active tab
+	int sub_mode;  // 0=main hub, 1=wifi scan list, 2=wifi password keyboard, 3=bt scan/paired list
 	float slide;   // 0..1 smooth slide-in
+	int brightness; // 0..10
+	int volume;     // 0..20
 	int wifi_on;
+	int wifi_connected;
+	char wifi_ssid[64];
+	char wifi_ip[32];
 	int bt_on;
 	int bt_connected;
+	// Inline Wi-Fi / BT scanner list
+	char scan_names[BRICKED_SCAN_MAX][64];
+	char scan_meta[BRICKED_SCAN_MAX][32];
+	int  scan_flags[BRICKED_SCAN_MAX]; // wifi: security enum; bt: 1=paired, 0=new
+	int  scan_count;
+	int  scan_sel;
+	char status_msg[48];
+	// Inline 240x160 On-Screen Pixel Keyboard (for Wi-Fi passwords)
+	char kb_target_ssid[64];
+	int  kb_target_sec;
+	char kb_buf[64];
+	int  kb_len;
+	int  kb_row;   // 0..3
+	int  kb_col;   // 0..9
+	int  kb_shift; // 0=lower, 1=UPPER, 2=symbols
 } BrickedSettingsState;
 
 void BrickedUI_init(void);
 void BrickedUI_quit(void);
 void BrickedUI_audioQuit(void);
 void BrickedUI_invalidateBezel(void);
+
+// Hammer Metal 240x160 Volume / Brightness HUD (replaces stock NextUI pill)
+void BrickedUI_setHud(int show_setting, int brightness, int volume);
 
 // Pre-baked synthesized UI SFX (zero per-press math/allocs)
 void BrickedUI_playSFX(BrickedSfxId sfx);
@@ -105,8 +134,7 @@ void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
                               BrickedViewMode view_mode, int expanding);
 
 // Renders the exact 240x160 Hammer Metal UI (List or Shelf + L/R Header Tabs
-// + optional Save States or 4-tab Settings Hub) at exact 4x (960x640) with
-// AGB-001 reflective LCD pixel-grid shading inside the 1024x768 GBA bezel.
+// + Save States or 4-tab Settings Hub + HUD) at exact 4x AGB-001 LCD + GBA Bezel.
 void BrickedUI_renderHome(SDL_Surface* target,
                           BrickedViewMode view_mode,
                           const char** tab_names,
@@ -124,7 +152,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
                           BrickedSettingsState* cfg,
                           int battery_pct);
 
-// Renders the 240x160 Hammer Metal In-Game Pause Menu (4x LCD scaled inside GBA bezel)
+// Renders the 240x160 Hammer Metal In-Game Pause Menu
 void BrickedUI_renderPauseMenu(SDL_Surface* target,
                                SDL_Surface* game_frame,
                                const char* rom_title,
@@ -137,5 +165,18 @@ void BrickedUI_renderPauseMenu(SDL_Surface* target,
                                SDL_Surface* slot_shot,
                                int save_exists,
                                float slide_t);
+
+// Renders any minarch Options/Settings submenu in our 240x160 Hammer Metal theme
+void BrickedUI_renderOptionsList(SDL_Surface* target,
+                                 const char* title,
+                                 const char** names,
+                                 const char** values,
+                                 int count,
+                                 int selected,
+                                 const char* desc,
+                                 int await_input);
+
+// On-screen keyboard character lookup helper (shared between renderer & input)
+char BrickedUI_kbChar(int shift, int row, int col);
 
 #endif

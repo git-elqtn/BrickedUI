@@ -1215,245 +1215,32 @@ int Menu_options(MenuList* list) {
 		if (!defer_menu) PWR_update(&dirty, &show_settings, Menu_beforeSleep, Menu_afterSleep);
 		
 		if (defer_menu && PAD_justReleased(BTN_MENU)) defer_menu = false;
-		
-		GFX_clear(screen);
-		GFX_blitHardwareGroup(screen, show_settings);
-		
-		char* desc = NULL;
-		SDL_Surface* text;
 
-		if (type==MENU_LIST) {
-			int mw = list->max_width;
-			if (!mw) {
-				// get the width of the widest item
-				for (int i=0; i<count; i++) {
-					MenuItem* item = &items[i];
-					int w = 0;
-					TTF_SizeUTF8(font.small, item->name, &w, NULL);
-					w += SCALE1(OPTION_PADDING*2);
-					if (w>mw) mw = w;
-				}
-				// cache the result
-				list->max_width = mw = MIN(mw, screen->w - SCALE1(PADDING *2));
-			}
-			
-			int ox = (screen->w - mw) / 2;
-			int oy = SCALE1(PADDING + PILL_SIZE);
-			int selected_row = selected - start;
-			for (int i=start,j=0; i<end; i++,j++) {
+		if (dirty) {
+			const char* opt_names[128];
+			const char* opt_vals[128];
+			int opt_n = (count < 128) ? count : 128;
+			for (int i = 0; i < opt_n; i++) {
 				MenuItem* item = &items[i];
-				SDL_Color text_color = COLOR_WHITE;
-				// int ox = (screen->w - w) / 2; // if we're centering these (but I don't think we should after seeing it)
-				if (j==selected_row) {
-					// move out of conditional if centering
-					int w = 0;
-					TTF_SizeUTF8(font.small, item->name, &w, NULL);
-					w += SCALE1(OPTION_PADDING*2);
-					
-					GFX_blitPillDark(ASSET_BUTTON, screen, &(SDL_Rect){
-						ox,
-						oy+SCALE1(j*BUTTON_SIZE),
-						w,
-						SCALE1(BUTTON_SIZE)
-					});
-					text_color = uintToColour(THEME_COLOR5_255);
-					
-					if (item->desc) desc = item->desc;
-				}
-				text = TTF_RenderUTF8_Blended(font.small, item->name, text_color);
-				SDL_BlitSurface(text, NULL, screen, &(SDL_Rect){
-					ox+SCALE1(OPTION_PADDING),
-					oy+SCALE1((j*BUTTON_SIZE)+1)
-				});
-				SDL_FreeSurface(text);
-			}
-		}
-		else if (type==MENU_FIXED) {
-			// NOTE: no need to calculate max width
-			int mw = screen->w - SCALE1(PADDING*2);
-			// int lw,rw;
-			// lw = rw = mw / 2;
-			int ox,oy;
-			ox = oy = SCALE1(PADDING);
-			oy += SCALE1(PILL_SIZE);
-			
-			int selected_row = selected - start;
-			for (int i=start,j=0; i<end; i++,j++) {
-				MenuItem* item = &items[i];
-				SDL_Color text_color = COLOR_WHITE;
-
-				if (j==selected_row) {
-					// gray pill
-					GFX_blitPillLight(ASSET_BUTTON, screen, &(SDL_Rect){
-						ox,
-						oy+SCALE1(j*BUTTON_SIZE),
-						mw,
-						SCALE1(BUTTON_SIZE)
-					});
-				}
-				
+				opt_names[i] = item->name;
+				opt_vals[i] = NULL;
 				if (item->values == NULL) {
-					// This is a navigation item, used to displayed a specific category
-					text = TTF_RenderUTF8_Blended(font.small, ">", COLOR_WHITE); // always white
-					SDL_BlitSurface(text, NULL, screen, &(SDL_Rect){
-						ox + mw - text->w - SCALE1(OPTION_PADDING),
-						oy+SCALE1((j*BUTTON_SIZE)+3)
-					});
-					SDL_FreeSurface(text);
-				}
-				else {
-					if (item->value>=0) {
-						int count = 0;
-						while ( item->values && item->values[count]) count++;
-						if (item->value >= 0 && item->value < count) {
-							const char *str = item->values[item->value];
-							text = TTF_RenderUTF8_Blended(font.tiny, str ? str : "none", str ? COLOR_WHITE : COLOR_GRAY); // always white
-							if (text) {
-								SDL_BlitSurface(text, NULL, screen, &(SDL_Rect){
-									ox + mw - text->w - SCALE1(OPTION_PADDING),
-									oy+SCALE1((j*BUTTON_SIZE)+3)
-								});
-								SDL_FreeSurface(text);
-							}
-						}
-					}
-				}
-				
-				// TODO: blit a black pill on unselected rows (to cover longer item->values?) or truncate longer item->values?
-				if (j==selected_row) {
-					// white pill
-					int w = 0;
-					TTF_SizeUTF8(font.small, item->name, &w, NULL);
-					w += SCALE1(OPTION_PADDING*2);
-					GFX_blitPillDark(ASSET_BUTTON, screen, &(SDL_Rect){
-						ox,
-						oy+SCALE1(j*BUTTON_SIZE),
-						w,
-						SCALE1(BUTTON_SIZE)
-					});
-					text_color = uintToColour(THEME_COLOR5_255);
-					
-					if (item->desc) desc = item->desc;
-				}
-				text = TTF_RenderUTF8_Blended(font.small, item->name, text_color);
-				SDL_BlitSurface(text, NULL, screen, &(SDL_Rect){
-					ox+SCALE1(OPTION_PADDING),
-					oy+SCALE1((j*BUTTON_SIZE)+1)
-				});
-				SDL_FreeSurface(text);
-			}
-		}
-		else if (type==MENU_VAR || type==MENU_INPUT) {
-			int mw = list->max_width;
-			if (!mw) {
-				// get the width of the widest row
-				int mrw = 0;
-				for (int i=0; i<count; i++) {
-					MenuItem* item = &items[i];
-					int w = 0;
-					int lw = 0;
-					int rw = 0;
-					TTF_SizeUTF8(font.small, item->name, &lw, NULL);
-					// every value list in an input table is the same
-					// so only calculate rw for the first item...
-					if (!mrw || type!=MENU_INPUT) {
-						if(item->values) {
-							for (int j=0; item->values[j]; j++) {
-								TTF_SizeUTF8(font.tiny, item->values[j], &rw, NULL);
-								if (lw+rw>w) w = lw+rw;
-								if (rw>mrw) mrw = rw;
-							}
-						}
-					}
-					else {
-						w = lw + mrw;
-					}
-					w += SCALE1(OPTION_PADDING*4);
-					if (w>mw) mw = w;
-				}
-				fflush(stdout);
-				// cache the result
-				list->max_width = mw = MIN(mw, screen->w - SCALE1(PADDING *2));
-			}
-			int ox = (screen->w - mw) / 2;
-			int oy = SCALE1(PADDING + PILL_SIZE);
-			int selected_row = selected - start;
-			for (int i=start,j=0; i<end; i++,j++) {
-				MenuItem* item = &items[i];
-				SDL_Color text_color = COLOR_WHITE;
-				
-
-				if (j==selected_row) {
-					// gray pill
-					GFX_blitPillLight(ASSET_BUTTON, screen, &(SDL_Rect){
-						ox,
-						oy+SCALE1(j*BUTTON_SIZE),
-						mw,
-						SCALE1(BUTTON_SIZE)
-					});
-					
-					// white pill
-					int w = 0;
-					TTF_SizeUTF8(font.small, item->name, &w, NULL);
-					w += SCALE1(OPTION_PADDING*2);
-					GFX_blitPillDark(ASSET_BUTTON, screen, &(SDL_Rect){
-						ox,
-						oy+SCALE1(j*BUTTON_SIZE),
-						w,
-						SCALE1(BUTTON_SIZE)
-					});
-					text_color = uintToColour(THEME_COLOR5_255);
-					
-					if (item->desc) desc = item->desc;
-				}
-				text = TTF_RenderUTF8_Blended(font.small, item->name, text_color);
-				SDL_BlitSurface(text, NULL, screen, &(SDL_Rect){
-					ox+SCALE1(OPTION_PADDING),
-					oy+SCALE1((j*BUTTON_SIZE)+1)
-				});
-				SDL_FreeSurface(text);
-				
-				if (await_input && j==selected_row) {
-					// buh
-				}
-				else if (item->value>=0) {
-					int count = 0;
-					while ( item->values && item->values[count]) count++;
-					if (item->value >= 0 && item->value < count) {
-						text = TTF_RenderUTF8_Blended(font.tiny, item->values[item->value], COLOR_WHITE); // always white
-						SDL_BlitSurface(text, NULL, screen, &(SDL_Rect){
-							ox + mw - text->w - SCALE1(OPTION_PADDING),
-							oy+SCALE1((j*BUTTON_SIZE)+3)
-						});
-						SDL_FreeSurface(text);
-					}
+					if (item->on_confirm || item->submenu) opt_vals[i] = ">";
+				} else if (item->value >= 0) {
+					int vc = 0;
+					while (item->values[vc]) vc++;
+					if (item->value < vc) opt_vals[i] = item->values[item->value];
 				}
 			}
+			const char* desc = (selected >= 0 && selected < count && items[selected].desc) ? items[selected].desc : list->desc;
+			const char* title = (list == &options_menu) ? "Options" : (type == MENU_INPUT ? "Controls" : "Settings");
+			BrickedUI_setHud(show_settings, GetBrightness(), GetVolume());
+			BrickedUI_renderOptionsList(screen, title, opt_names, opt_vals, opt_n, selected, desc, await_input);
+			GFX_flip(screen);
+			dirty = 0;
+		} else {
+			GFX_delay();
 		}
-		
-		if (count>max_visible_options) {
-			#define SCROLL_WIDTH 24
-			#define SCROLL_HEIGHT 4
-			int ox = (screen->w - SCALE1(SCROLL_WIDTH))/2;
-			int oy = SCALE1((PILL_SIZE - SCROLL_HEIGHT) / 2);
-			if (start>0) GFX_blitAsset(ASSET_SCROLL_UP,   NULL, screen, &(SDL_Rect){ox, SCALE1(PADDING) + oy});
-			if (end<count) GFX_blitAsset(ASSET_SCROLL_DOWN, NULL, screen, &(SDL_Rect){ox, screen->h - SCALE1(PADDING + PILL_SIZE + BUTTON_SIZE) + oy});
-		}
-		
-		if (!desc && list->desc) desc = list->desc;
-		
-		if (desc) {
-			int w,h;
-			GFX_sizeText(font.tiny, desc, SCALE1(12), &w,&h);
-			GFX_blitText(font.tiny, desc, SCALE1(12), COLOR_WHITE, screen, &(SDL_Rect){
-				(screen->w - w) / 2,
-				screen->h - SCALE1(PADDING) - h,
-				w,h
-			});
-		}
-		
-		GFX_flip(screen);
-		dirty = 0;
 		
 		hdmimon();
 	}
@@ -1976,7 +1763,6 @@ void Menu_loop(void) {
 				}
 				loaded_slot = menu.slot;
 			}
-			GFX_clear(screen);
 			char slot_badge[8];
 			snprintf(slot_badge, sizeof(slot_badge), "S%d", menu.slot + 1);
 			const char* labels[MENU_ITEM_COUNT] = {
@@ -1987,14 +1773,11 @@ void Menu_loop(void) {
 				(menu.total_discs > 1) ? disc_name : NULL,
 				slot_badge, slot_badge, NULL, NULL, NULL
 			};
+			BrickedUI_setHud(show_setting, GetBrightness(), GetVolume());
 			BrickedUI_renderPauseMenu(screen, menu.bitmap, rom_name,
 			                          labels, badges, MENU_ITEM_COUNT, selected,
 			                          menu.slot, MENU_SLOT_COUNT, slot_shot, menu.save_exists,
 			                          pause_slide);
-			if (show_setting && !GetHDMI()) {
-				GFX_blitHardwareGroup(screen, show_setting);
-				GFX_blitHardwareHints(screen, show_setting);
-			}
 			GFX_flip(screen);
 			dirty = (pause_slide < 1.0f) ? 1 : 0;
 		} else {

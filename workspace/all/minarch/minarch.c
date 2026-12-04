@@ -294,22 +294,10 @@ int main(int argc , char* argv[]) {
 				last_brightness = cur_brightness;
 				last_colortemp = cur_colortemp;
 			} else {
-				// Check for changes
-				if (cur_volume != last_volume) {
-					last_volume = cur_volume;
-					if (CFG_getNotifyAdjustments())
-						Notification_showSystemIndicator(SYSTEM_INDICATOR_VOLUME);
-				}
-				if (cur_brightness != last_brightness) {
-					last_brightness = cur_brightness;
-					if (CFG_getNotifyAdjustments())
-						Notification_showSystemIndicator(SYSTEM_INDICATOR_BRIGHTNESS);
-				}
-				if (cur_colortemp != last_colortemp) {
-					last_colortemp = cur_colortemp;
-					if (CFG_getNotifyAdjustments())
-						Notification_showSystemIndicator(SYSTEM_INDICATOR_COLORTEMP);
-				}
+				// BrickedUI: suppress stock NextUI rounded system indicator pills in-game
+				if (cur_volume != last_volume) last_volume = cur_volume;
+				if (cur_brightness != last_brightness) last_brightness = cur_brightness;
+				if (cur_colortemp != last_colortemp) last_colortemp = cur_colortemp;
 			}
 		}
 		

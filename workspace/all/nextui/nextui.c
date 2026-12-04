@@ -2698,65 +2698,297 @@ int main (int argc, char *argv[]) {
 				}
 			}
 			if (bricked_cfg.open) {
-				int max_rows = (bricked_cfg.tab == 0) ? 5 : ((bricked_cfg.tab == 1) ? 1 : 2);
-				if (PAD_justPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
-					bricked_cfg.tab = (bricked_cfg.tab + 3) % 4;
-					bricked_cfg.idx = 0;
-					BrickedUI_playSFX(BRICKED_SFX_TAB);
-					dirty = 1;
-				}
-				else if (PAD_justPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) {
-					bricked_cfg.tab = (bricked_cfg.tab + 1) % 4;
-					bricked_cfg.idx = 0;
-					BrickedUI_playSFX(BRICKED_SFX_TAB);
-					dirty = 1;
-				}
-				else if (PAD_justRepeated(BTN_UP)) {
-					bricked_cfg.idx = (bricked_cfg.idx + max_rows - 1) % max_rows;
-					BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV);
-					dirty = 1;
-				}
-				else if (PAD_justRepeated(BTN_DOWN)) {
-					bricked_cfg.idx = (bricked_cfg.idx + 1) % max_rows;
-					BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT);
-					dirty = 1;
-				}
-				else if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_START)) {
-					bricked_cfg.open = 0;
-					BrickedUI_playSFX(BRICKED_SFX_BACK);
-					dirty = 1;
-				}
-				else if (PAD_justPressed(BTN_A) || PAD_justPressed(BTN_LEFT) || PAD_justPressed(BTN_RIGHT)) {
-					int is_a = PAD_justPressed(BTN_A);
-					if (bricked_cfg.tab == 0) {
-						if (bricked_cfg.idx == 0) { BrickedUI_cycleTheme(); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
-						else if (bricked_cfg.idx == 1) { BrickedUI_setSfxEnabled(!BrickedUI_getSfxEnabled()); if (BrickedUI_getSfxEnabled()) BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
-						else if (bricked_cfg.idx == 2) { bricked_view_mode = (bricked_view_mode == BRICKED_VIEW_SHELF) ? BRICKED_VIEW_LIST : BRICKED_VIEW_SHELF; BrickedUI_onViewSwitch(top->selected); }
-						else if (bricked_cfg.idx == 3) { bricked_cart_mode = !bricked_cart_mode; BrickedUI_playSFX(BRICKED_SFX_FLIP); }
-						else if (bricked_cfg.idx == 4 && is_a) {
-							Entry* pak = entryFromPakName("Settings");
-							if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+				if (bricked_cfg.sub_mode == 2) {
+					// Inline 240x160 Wi-Fi Password Pixel Keyboard
+					if (PAD_justRepeated(BTN_UP)) { bricked_cfg.kb_row = (bricked_cfg.kb_row + 3) % 4; BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV); dirty = 1; }
+					else if (PAD_justRepeated(BTN_DOWN)) { bricked_cfg.kb_row = (bricked_cfg.kb_row + 1) % 4; BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT); dirty = 1; }
+					else if (PAD_justRepeated(BTN_LEFT)) { bricked_cfg.kb_col = (bricked_cfg.kb_col + 9) % 10; BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV); dirty = 1; }
+					else if (PAD_justRepeated(BTN_RIGHT)) { bricked_cfg.kb_col = (bricked_cfg.kb_col + 1) % 10; BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT); dirty = 1; }
+					else if (PAD_justPressed(BTN_Y) || PAD_justPressed(BTN_L1) || PAD_justPressed(BTN_R1)) {
+						bricked_cfg.kb_shift = (bricked_cfg.kb_shift + 1) % 3;
+						BrickedUI_playSFX(BRICKED_SFX_TAB);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_X)) {
+						if (bricked_cfg.kb_len > 0) {
+							bricked_cfg.kb_buf[--bricked_cfg.kb_len] = '\0';
+							BrickedUI_playSFX(BRICKED_SFX_BACK);
+							dirty = 1;
 						}
 					}
-					else if (bricked_cfg.tab == 1 && is_a) {
-						Entry* pak = entryFromPakName("Scan & Scrape");
-						if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
-					}
-					else if (bricked_cfg.tab == 2) {
-						if (bricked_cfg.idx == 0 && WIFI_supported()) { WIFI_enable(!WIFI_enabled()); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
-						else if (bricked_cfg.idx == 1 && is_a) {
-							Entry* pak = entryFromPakName("Wi-Fi Drop");
-							if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+					else if (PAD_justPressed(BTN_A)) {
+						if (bricked_cfg.kb_len < 62) {
+							bricked_cfg.kb_buf[bricked_cfg.kb_len++] = BrickedUI_kbChar(bricked_cfg.kb_shift, bricked_cfg.kb_row, bricked_cfg.kb_col);
+							bricked_cfg.kb_buf[bricked_cfg.kb_len] = '\0';
+							BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							dirty = 1;
 						}
 					}
-					else if (bricked_cfg.tab == 3) {
-						if (bricked_cfg.idx == 0 && BT_supported()) { BT_enable(!BT_enabled()); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
-						else if (bricked_cfg.idx == 1 && is_a) {
-							Entry* pak = entryFromPakName("Settings");
+					else if (PAD_justPressed(BTN_START)) {
+						WIFI_connectPass(bricked_cfg.kb_target_ssid, (WifiSecurityType)bricked_cfg.kb_target_sec, bricked_cfg.kb_buf);
+						snprintf(bricked_cfg.status_msg, sizeof(bricked_cfg.status_msg), "Connecting to %.24s...", bricked_cfg.kb_target_ssid);
+						bricked_cfg.sub_mode = 0;
+						bricked_last_poll_ms = 0;
+						BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_B)) {
+						bricked_cfg.sub_mode = 1;
+						BrickedUI_playSFX(BRICKED_SFX_BACK);
+						dirty = 1;
+					}
+				}
+				else if (bricked_cfg.sub_mode == 1) {
+					// Inline Wi-Fi Network Scanner List
+					if (bricked_cfg.scan_count > 0 && PAD_justRepeated(BTN_UP)) {
+						bricked_cfg.scan_sel = (bricked_cfg.scan_sel + bricked_cfg.scan_count - 1) % bricked_cfg.scan_count;
+						BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV);
+						dirty = 1;
+					}
+					else if (bricked_cfg.scan_count > 0 && PAD_justRepeated(BTN_DOWN)) {
+						bricked_cfg.scan_sel = (bricked_cfg.scan_sel + 1) % bricked_cfg.scan_count;
+						BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_Y)) {
+						struct WIFI_network nets[BRICKED_SCAN_MAX];
+						int found = WIFI_scan(nets, BRICKED_SCAN_MAX);
+						if (found < 0) found = 0;
+						bricked_cfg.scan_count = 0;
+						for (int i = 0; i < found && bricked_cfg.scan_count < BRICKED_SCAN_MAX; i++) {
+							if (!nets[i].ssid[0]) continue;
+							int k = bricked_cfg.scan_count++;
+							snprintf(bricked_cfg.scan_names[k], sizeof(bricked_cfg.scan_names[0]), "%s", nets[i].ssid);
+							snprintf(bricked_cfg.scan_meta[k], sizeof(bricked_cfg.scan_meta[0]), "%s", (nets[i].security == SECURITY_NONE) ? "Open" : "WPA");
+							bricked_cfg.scan_flags[k] = (int)nets[i].security;
+						}
+						bricked_cfg.scan_sel = 0;
+						bricked_cfg.status_msg[0] = '\0';
+						BrickedUI_playSFX(BRICKED_SFX_TAB);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_A) && bricked_cfg.scan_count > 0) {
+						int sel = bricked_cfg.scan_sel;
+						WifiSecurityType sec = (WifiSecurityType)bricked_cfg.scan_flags[sel];
+						if (sec == SECURITY_NONE || WIFI_isKnown(bricked_cfg.scan_names[sel], sec)) {
+							WIFI_connect(bricked_cfg.scan_names[sel], sec);
+							snprintf(bricked_cfg.status_msg, sizeof(bricked_cfg.status_msg), "Connecting to %.24s...", bricked_cfg.scan_names[sel]);
+							bricked_cfg.sub_mode = 0;
+							bricked_last_poll_ms = 0;
+						} else {
+							snprintf(bricked_cfg.kb_target_ssid, sizeof(bricked_cfg.kb_target_ssid), "%s", bricked_cfg.scan_names[sel]);
+							bricked_cfg.kb_target_sec = (int)sec;
+							bricked_cfg.kb_buf[0] = '\0';
+							bricked_cfg.kb_len = 0;
+							bricked_cfg.kb_row = 1;
+							bricked_cfg.kb_col = 0;
+							bricked_cfg.kb_shift = 0;
+							bricked_cfg.sub_mode = 2;
+						}
+						BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_B)) {
+						bricked_cfg.sub_mode = 0;
+						BrickedUI_playSFX(BRICKED_SFX_BACK);
+						dirty = 1;
+					}
+				}
+				else if (bricked_cfg.sub_mode == 3) {
+					// Inline Bluetooth Paired & Discovered Devices List
+					if (bricked_cfg.scan_count > 0 && PAD_justRepeated(BTN_UP)) {
+						bricked_cfg.scan_sel = (bricked_cfg.scan_sel + bricked_cfg.scan_count - 1) % bricked_cfg.scan_count;
+						BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV);
+						dirty = 1;
+					}
+					else if (bricked_cfg.scan_count > 0 && PAD_justRepeated(BTN_DOWN)) {
+						bricked_cfg.scan_sel = (bricked_cfg.scan_sel + 1) % bricked_cfg.scan_count;
+						BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_Y)) {
+						BT_discovery(1);
+						struct BT_devicePaired paired[BRICKED_SCAN_MAX];
+						struct BT_device avail[BRICKED_SCAN_MAX];
+						int np = BT_pairedDevices(paired, BRICKED_SCAN_MAX);
+						int na = BT_availableDevices(avail, BRICKED_SCAN_MAX);
+						if (np < 0) np = 0;
+						if (na < 0) na = 0;
+						bricked_cfg.scan_count = 0;
+						for (int i = 0; i < np && bricked_cfg.scan_count < BRICKED_SCAN_MAX; i++) {
+							int k = bricked_cfg.scan_count++;
+							snprintf(bricked_cfg.scan_names[k], sizeof(bricked_cfg.scan_names[0]), "%s", paired[i].remote_name[0] ? paired[i].remote_name : paired[i].remote_addr);
+							snprintf(bricked_cfg.scan_meta[k], sizeof(bricked_cfg.scan_meta[0]), "%s", paired[i].remote_addr);
+							bricked_cfg.scan_flags[k] = 1;
+						}
+						for (int i = 0; i < na && bricked_cfg.scan_count < BRICKED_SCAN_MAX; i++) {
+							int dup = 0;
+							for (int j = 0; j < bricked_cfg.scan_count; j++) if (strcmp(bricked_cfg.scan_meta[j], avail[i].addr) == 0) dup = 1;
+							if (dup) continue;
+							int k = bricked_cfg.scan_count++;
+							snprintf(bricked_cfg.scan_names[k], sizeof(bricked_cfg.scan_names[0]), "%s", avail[i].name[0] ? avail[i].name : avail[i].addr);
+							snprintf(bricked_cfg.scan_meta[k], sizeof(bricked_cfg.scan_meta[0]), "%s", avail[i].addr);
+							bricked_cfg.scan_flags[k] = 0;
+						}
+						bricked_cfg.scan_sel = 0;
+						bricked_cfg.status_msg[0] = '\0';
+						BrickedUI_playSFX(BRICKED_SFX_TAB);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_A) && bricked_cfg.scan_count > 0) {
+						int sel = bricked_cfg.scan_sel;
+						if (!bricked_cfg.scan_flags[sel]) {
+							BT_pair(bricked_cfg.scan_meta[sel]);
+							bricked_cfg.scan_flags[sel] = 1;
+						}
+						BT_connect(bricked_cfg.scan_meta[sel]);
+						snprintf(bricked_cfg.status_msg, sizeof(bricked_cfg.status_msg), "Connecting %.26s...", bricked_cfg.scan_names[sel]);
+						bricked_last_poll_ms = 0;
+						BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_B)) {
+						BT_discovery(0);
+						bricked_cfg.sub_mode = 0;
+						BrickedUI_playSFX(BRICKED_SFX_BACK);
+						dirty = 1;
+					}
+				}
+				else {
+					int max_rows = (bricked_cfg.tab == 0) ? 6 : ((bricked_cfg.tab == 1) ? 1 : ((bricked_cfg.tab == 2) ? 3 : 2));
+					if (PAD_justPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
+						bricked_cfg.tab = (bricked_cfg.tab + 3) % 4;
+						bricked_cfg.idx = 0;
+						bricked_cfg.status_msg[0] = '\0';
+						BrickedUI_playSFX(BRICKED_SFX_TAB);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) {
+						bricked_cfg.tab = (bricked_cfg.tab + 1) % 4;
+						bricked_cfg.idx = 0;
+						bricked_cfg.status_msg[0] = '\0';
+						BrickedUI_playSFX(BRICKED_SFX_TAB);
+						dirty = 1;
+					}
+					else if (PAD_justRepeated(BTN_UP)) {
+						bricked_cfg.idx = (bricked_cfg.idx + max_rows - 1) % max_rows;
+						BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV);
+						dirty = 1;
+					}
+					else if (PAD_justRepeated(BTN_DOWN)) {
+						bricked_cfg.idx = (bricked_cfg.idx + 1) % max_rows;
+						BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_START)) {
+						bricked_cfg.open = 0;
+						bricked_cfg.sub_mode = 0;
+						BrickedUI_playSFX(BRICKED_SFX_BACK);
+						dirty = 1;
+					}
+					else if (PAD_justPressed(BTN_A) || PAD_justRepeated(BTN_LEFT) || PAD_justRepeated(BTN_RIGHT)) {
+						int is_a = PAD_justPressed(BTN_A);
+						int is_l = PAD_justRepeated(BTN_LEFT);
+						int is_r = PAD_justRepeated(BTN_RIGHT);
+						if (bricked_cfg.tab == 0) {
+							if (bricked_cfg.idx == 0) { BrickedUI_cycleTheme(); BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 1) { BrickedUI_setSfxEnabled(!BrickedUI_getSfxEnabled()); if (BrickedUI_getSfxEnabled()) BrickedUI_playSFX(BRICKED_SFX_TOGGLE); }
+							else if (bricked_cfg.idx == 2) { bricked_view_mode = (bricked_view_mode == BRICKED_VIEW_SHELF) ? BRICKED_VIEW_LIST : BRICKED_VIEW_SHELF; BrickedUI_onViewSwitch(top->selected); }
+							else if (bricked_cfg.idx == 3) { bricked_cart_mode = !bricked_cart_mode; BrickedUI_playSFX(BRICKED_SFX_FLIP); }
+							else if (bricked_cfg.idx == 4) {
+								int nb = GetBrightness() + (is_l ? -1 : 1);
+								if (nb < 0) nb = 0;
+								if (nb > 10) nb = 10;
+								SetBrightness(nb);
+								bricked_cfg.brightness = nb;
+								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
+							}
+							else if (bricked_cfg.idx == 5) {
+								int nv = GetVolume() + (is_l ? -1 : 1);
+								if (nv < 0) nv = 0;
+								if (nv > 20) nv = 20;
+								SetVolume(nv);
+								bricked_cfg.volume = nv;
+								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
+							}
+						}
+						else if (bricked_cfg.tab == 1 && is_a) {
+							Entry* pak = entryFromPakName("Scan & Scrape");
 							if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
 						}
+						else if (bricked_cfg.tab == 2) {
+							if (bricked_cfg.idx == 0 && WIFI_supported()) {
+								WIFI_enable(!WIFI_enabled());
+								bricked_last_poll_ms = 0;
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 1 && is_a && WIFI_supported()) {
+								static int bricked_wifi_inited = 0;
+								if (!bricked_wifi_inited) { WIFI_init(); bricked_wifi_inited = 1; }
+								if (!WIFI_enabled()) WIFI_enable(1);
+								struct WIFI_network nets[BRICKED_SCAN_MAX];
+								int found = WIFI_scan(nets, BRICKED_SCAN_MAX);
+								if (found < 0) found = 0;
+								bricked_cfg.scan_count = 0;
+								for (int i = 0; i < found && bricked_cfg.scan_count < BRICKED_SCAN_MAX; i++) {
+									if (!nets[i].ssid[0]) continue;
+									int k = bricked_cfg.scan_count++;
+									snprintf(bricked_cfg.scan_names[k], sizeof(bricked_cfg.scan_names[0]), "%s", nets[i].ssid);
+									snprintf(bricked_cfg.scan_meta[k], sizeof(bricked_cfg.scan_meta[0]), "%s", (nets[i].security == SECURITY_NONE) ? "Open" : "WPA");
+									bricked_cfg.scan_flags[k] = (int)nets[i].security;
+								}
+								bricked_cfg.scan_sel = 0;
+								bricked_cfg.status_msg[0] = '\0';
+								bricked_cfg.sub_mode = 1;
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 2 && is_a) {
+								Entry* pak = entryFromPakName("Wi-Fi Drop");
+								if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+							}
+						}
+						else if (bricked_cfg.tab == 3) {
+							if (bricked_cfg.idx == 0 && BT_supported()) {
+								BT_enable(!BT_enabled());
+								bricked_last_poll_ms = 0;
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+							else if (bricked_cfg.idx == 1 && is_a && BT_supported()) {
+								static int bricked_bt_inited = 0;
+								if (!bricked_bt_inited) { BT_init(); bricked_bt_inited = 1; }
+								if (!BT_enabled()) BT_enable(1);
+								BT_discovery(1);
+								struct BT_devicePaired paired[BRICKED_SCAN_MAX];
+								struct BT_device avail[BRICKED_SCAN_MAX];
+								int np = BT_pairedDevices(paired, BRICKED_SCAN_MAX);
+								int na = BT_availableDevices(avail, BRICKED_SCAN_MAX);
+								if (np < 0) np = 0;
+								if (na < 0) na = 0;
+								bricked_cfg.scan_count = 0;
+								for (int i = 0; i < np && bricked_cfg.scan_count < BRICKED_SCAN_MAX; i++) {
+									int k = bricked_cfg.scan_count++;
+									snprintf(bricked_cfg.scan_names[k], sizeof(bricked_cfg.scan_names[0]), "%s", paired[i].remote_name[0] ? paired[i].remote_name : paired[i].remote_addr);
+									snprintf(bricked_cfg.scan_meta[k], sizeof(bricked_cfg.scan_meta[0]), "%s", paired[i].remote_addr);
+									bricked_cfg.scan_flags[k] = 1;
+								}
+								for (int i = 0; i < na && bricked_cfg.scan_count < BRICKED_SCAN_MAX; i++) {
+									int dup = 0;
+									for (int j = 0; j < bricked_cfg.scan_count; j++) if (strcmp(bricked_cfg.scan_meta[j], avail[i].addr) == 0) dup = 1;
+									if (dup) continue;
+									int k = bricked_cfg.scan_count++;
+									snprintf(bricked_cfg.scan_names[k], sizeof(bricked_cfg.scan_names[0]), "%s", avail[i].name[0] ? avail[i].name : avail[i].addr);
+									snprintf(bricked_cfg.scan_meta[k], sizeof(bricked_cfg.scan_meta[0]), "%s", avail[i].addr);
+									bricked_cfg.scan_flags[k] = 0;
+								}
+								bricked_cfg.scan_sel = 0;
+								bricked_cfg.status_msg[0] = '\0';
+								bricked_cfg.sub_mode = 3;
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							}
+						}
+						(void)is_r;
+						dirty = 1;
 					}
-					dirty = 1;
 				}
 			}
 			else if (bricked_slots_open) {
@@ -2795,7 +3027,12 @@ int main (int argc, char *argv[]) {
 				if (PAD_justPressed(BTN_START) || (!bricked_menu_hold_fired && PAD_tappedMenu(now))) {
 					// BrickedUI: Tap MENU or START opens 240x160 4-tab Settings Hub
 					bricked_cfg.open = 1;
+					bricked_cfg.sub_mode = 0;
+					bricked_cfg.status_msg[0] = '\0';
 					bricked_cfg.slide = 0.0f;
+					bricked_cfg.brightness = GetBrightness();
+					bricked_cfg.volume = GetVolume();
+					bricked_last_poll_ms = 0;
 					BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 					dirty = 1;
 				}
@@ -3364,21 +3601,30 @@ int main (int argc, char *argv[]) {
 					bricked_last_poll_ms = now;
 					int is_chg = 0;
 					PLAT_getBatteryStatusFine(&is_chg, &bricked_bat_pct);
+					bricked_cfg.brightness = GetBrightness();
+					bricked_cfg.volume = GetVolume();
 					bricked_cfg.wifi_on = WIFI_enabled();
+					bricked_cfg.wifi_connected = bricked_cfg.wifi_on && WIFI_connected();
+					if (bricked_cfg.wifi_connected) {
+						struct WIFI_connection wc;
+						memset(&wc, 0, sizeof(wc));
+						WIFI_connectionInfo(&wc);
+						snprintf(bricked_cfg.wifi_ssid, sizeof(bricked_cfg.wifi_ssid), "%s", wc.ssid);
+						snprintf(bricked_cfg.wifi_ip, sizeof(bricked_cfg.wifi_ip), "%s", wc.ip);
+					} else {
+						bricked_cfg.wifi_ssid[0] = '\0';
+						bricked_cfg.wifi_ip[0] = '\0';
+					}
 					bricked_cfg.bt_on = BT_enabled();
 					bricked_cfg.bt_connected = PLAT_btIsConnected();
 				}
+				BrickedUI_setHud(show_setting, GetBrightness(), GetVolume());
 				BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
 				                     bricked_cached_items, total, top->selected,
 				                     bricked_cart_mode, bricked_suspended_surf,
 				                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, &bricked_cfg, bricked_bat_pct);
 				BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', bricked_bat_pct);
 				bricked_just_shrunk = 0;
-				if (show_setting && !GetHDMI()) {
-					GFX_blitHardwareGroup(screen, show_setting);
-					GFX_blitHardwareHints(screen, show_setting);
-					BrickedUI_invalidateBezel();
-				}
 				lastScreen = SCREEN_GAMELIST;
 			}
 
