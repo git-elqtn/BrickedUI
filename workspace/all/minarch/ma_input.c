@@ -52,6 +52,20 @@ void input_poll_callback(void) {
 		}
 	}
 
+	// BrickedUI: SELECT + L1 = Quick Save (with live screenshot), SELECT + R1 = Quick Load
+	static int sel_chord_used = 0;
+	if (!PAD_isPressed(BTN_SELECT)) sel_chord_used = 0;
+	if (PAD_isPressed(BTN_SELECT) && !PAD_isPressed(BTN_MENU)) {
+		if (PAD_justPressed(BTN_L1)) {
+			sel_chord_used = 1;
+			newScreenshot = 1;
+			Menu_saveState();
+		} else if (PAD_justPressed(BTN_R1)) {
+			sel_chord_used = 1;
+			Menu_loadState();
+		}
+	}
+
 	if (PAD_justPressed(BTN_POWER)) {
 
 	}
@@ -209,6 +223,25 @@ void input_poll_callback(void) {
 			if (!mapping->mod || mapping->local < 0 || mapping->local >= LOCAL_BUTTON_COUNT) continue;
 			if (PAD_isPressed(1 << mapping->local)) consumed_mask |= (1 << mapping->local);
 		}
+	}
+	if (sel_chord_used) {
+		consumed_mask |= (1 << BTN_ID_SELECT) | (1 << BTN_ID_L1) | (1 << BTN_ID_R1);
+	}
+
+	// BrickedUI: Back triggers L2 = Hold Rewind, R2 = Hold Fast-Forward when unbound by core (e.g. GBA/GBC/GB)
+	int l2_bound = 0, r2_bound = 0;
+	for (int i = 0; config.controls[i].name; i++) {
+		if (config.controls[i].ignore) continue;
+		if (config.controls[i].local == BTN_ID_L2) l2_bound = 1;
+		if (config.controls[i].local == BTN_ID_R2) r2_bound = 1;
+	}
+	if (!l2_bound && PAD_isPressed(BTN_L2)) {
+		rewind_pressed = 1;
+	}
+	static int r2_ff_active = 0;
+	if (!r2_bound) {
+		if (PAD_isPressed(BTN_R2) && !r2_ff_active) { r2_ff_active = 1; setFastForward(1); }
+		else if (!PAD_isPressed(BTN_R2) && r2_ff_active) { r2_ff_active = 0; if (!ff_toggled) setFastForward(0); }
 	}
 
 	buttons = 0;

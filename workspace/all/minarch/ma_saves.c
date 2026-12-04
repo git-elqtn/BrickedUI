@@ -221,6 +221,18 @@ int State_read(void) { // from picoarch
 	char filename[MAX_PATH];
 	State_getPath(filename);
 
+	// BrickedUI: 1-step Undo Load safety backup of live RAM before loading
+	if (state_slot != AUTO_RESUME_SLOT && state_slot != 8) {
+		void *undo_buf = calloc(1, state_size);
+		if (undo_buf && core.serialize(undo_buf, state_size)) {
+			char undo_path[MAX_PATH + 8];
+			snprintf(undo_path, sizeof(undo_path), "%s.undo", filename);
+			FILE *uf = fopen(undo_path, "wb");
+			if (uf) { fwrite(undo_buf, 1, state_size, uf); fclose(uf); }
+		}
+		free(undo_buf);
+	}
+
 	uint8_t rastate_header[RASTATE_HEADER_SIZE] = {0};
 
 #ifdef HAS_SRM
@@ -329,6 +341,19 @@ int State_write(void) { // from picoarch
 
 	char filename[MAX_PATH];
 	State_getPath(filename);
+	// BrickedUI: 1-step Undo Save safety backup before overwriting an existing slot
+	if (state_slot != AUTO_RESUME_SLOT && state_slot != 8 && exists(filename)) {
+		char undo_path[MAX_PATH + 8];
+		snprintf(undo_path, sizeof(undo_path), "%s.undo", filename);
+		FILE *src_f = fopen(filename, "rb");
+		FILE *dst_f = src_f ? fopen(undo_path, "wb") : NULL;
+		if (src_f && dst_f) {
+			char buf[4096]; size_t n;
+			while ((n = fread(buf, 1, sizeof(buf), src_f)) > 0) fwrite(buf, 1, n, dst_f);
+		}
+		if (src_f) fclose(src_f);
+		if (dst_f) fclose(dst_f);
+	}
 #ifdef HAS_SRM
 	if (CFG_getStateFormat() == STATE_FORMAT_SRM || CFG_getStateFormat() == STATE_FORMAT_SRM_EXTRADOT) {
 		if(!rzipstream_write_file(filename, state, state_size)) {

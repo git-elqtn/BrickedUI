@@ -11,6 +11,7 @@
 #include "api.h"
 #include "utils.h"
 #include "config.h"
+#include "brickedui_theme.h"
 #include <sys/resource.h>
 #include <pthread.h>
 #include <assert.h>
@@ -906,6 +907,14 @@ static Array* getQuickToggles(void) {
 	Entry *settings = entryFromPakName("Settings");
 	if (settings)
 		Array_push(entries, settings);
+
+	Entry *scraper = entryFromPakName("Scan & Scrape");
+	if (scraper)
+		Array_push(entries, scraper);
+
+	Entry *wifidrop = entryFromPakName("Wi-Fi Drop");
+	if (wifidrop)
+		Array_push(entries, wifidrop);
 
 	Entry *store = entryFromPakName("Pak Store");
 	if (store)
@@ -2342,6 +2351,7 @@ int main (int argc, char *argv[]) {
 
 	// start my threaded image loader :D
 	initImageLoaderPool();
+	BrickedUI_init();
 	Menu_init();
 	int qm_row = 0;
 	int qm_col = 0;
@@ -3151,6 +3161,12 @@ int main (int argc, char *argv[]) {
 					BTN_SLEEP==BTN_POWER||simple_mode?"SLEEP":"INFO",
 					NULL }, 0, screen, 0);
 
+				// BrickedUI Hammer Metal chrome, status badge & LED sync
+				{
+					const char* st_lbl = (total > 0 && entry) ? BrickedUI_statusTagLabel(BrickedUI_getStatusTag(entry->path)) : NULL;
+					BrickedUI_drawHammerChrome(screen, 0x22A062, had_thumb, st_lbl);
+					BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', 100);
+				}
 				drawBrickedPausedDock(screen);
 				if (bricked_just_shrunk && bricked_suspended_surf && CFG_getMenuTransitions()) {
 					SDL_Rect card, shot;
@@ -3521,6 +3537,7 @@ int main (int argc, char *argv[]) {
 		}
 	}
 
+	BrickedUI_quit();
 	Menu_quit();
 	PWR_quit();
 	PAD_quit();
