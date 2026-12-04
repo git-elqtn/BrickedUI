@@ -4134,6 +4134,45 @@ int PWR_ignoreSettingInput(int btn, int show_setting)
 	return show_setting && (btn == BTN_MOD_PLUS || btn == BTN_MOD_MINUS);
 }
 
+extern void BrickedUI_renderPowerModal(SDL_Surface* target, int selected) __attribute__((weak));
+extern void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct) __attribute__((weak));
+extern void BrickedUI_invalidateBezel(void) __attribute__((weak));
+
+static int PWR_showPowerModal(void)
+{
+	if (!BrickedUI_renderPowerModal || !gfx.screen) return 2; // fallback: Shutdown
+	int sel = 0; // 0=Sleep, 1=Restart, 2=Shutdown
+	int mdirty = 1;
+	int choice = -1;
+	PAD_reset();
+	PLAT_clearLayers(0);
+	if (BrickedUI_invalidateBezel) BrickedUI_invalidateBezel();
+	while (1)
+	{
+		GFX_startFrame();
+		PAD_poll();
+		if (PAD_justRepeated(BTN_UP)) { sel = (sel + 2) % 3; mdirty = 1; }
+		else if (PAD_justRepeated(BTN_DOWN)) { sel = (sel + 1) % 3; mdirty = 1; }
+		else if (PAD_justPressed(BTN_A)) { choice = sel; break; }
+		else if (PAD_justPressed(BTN_B)) { choice = -1; break; }
+		if (mdirty)
+		{
+			BrickedUI_renderPowerModal(gfx.screen, sel);
+			GFX_flip(gfx.screen);
+			mdirty = 0;
+		}
+		else
+		{
+			GFX_delay();
+		}
+	}
+	SDL_PumpEvents();
+	SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+	PAD_reset();
+	if (BrickedUI_invalidateBezel) BrickedUI_invalidateBezel();
+	return choice;
+}
+
 void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PWR_callback_t after_sleep)
 {
 	int dirty = _dirty ? *_dirty : 0;
@@ -4167,12 +4206,37 @@ void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PW
 		checked_charge_at = now;
 	}
 
-	if (PAD_justReleased(BTN_POWEROFF) || (power_pressed_at && now - power_pressed_at >= 1000))
+	if (PAD_justReleased(BTN_POWEROFF))
 	{
 		if (before_sleep)
 			before_sleep();
 		system("gametimectl.elf stop_all");
 		PWR_powerOff(0);
+	}
+
+	// 2.5-second Power button hold opens themed Sleep / Restart / Shutdown modal
+	if (power_pressed_at && PAD_isPressed(BTN_POWER) && (now - power_pressed_at >= 2500))
+	{
+		power_pressed_at = 0;
+		int choice = PWR_showPowerModal();
+		if (choice == 0)
+		{
+			pwr.requested_sleep = 1;
+		}
+		else if (choice == 1)
+		{
+			if (before_sleep) before_sleep();
+			system("gametimectl.elf stop_all");
+			PWR_powerOff(1);
+		}
+		else if (choice == 2)
+		{
+			if (before_sleep) before_sleep();
+			system("gametimectl.elf stop_all");
+			PWR_powerOff(0);
+		}
+		last_input_at = now = SDL_GetTicks();
+		dirty = 1;
 	}
 
 	if (PAD_justPressed(BTN_POWER))
@@ -4193,9 +4257,9 @@ void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PW
 		last_input_at = now;
 
 	if (
-		pwr.requested_sleep ||											   // hardware requested sleep
-		(screenOffDelay > 0 && now - last_input_at >= screenOffDelay) ||   // autosleep
-		(pwr.can_sleep && PAD_justReleased(BTN_SLEEP) && power_pressed_at) // manual sleep
+		pwr.requested_sleep ||															// hardware / modal requested sleep
+		(screenOffDelay > 0 && now - last_input_at >= screenOffDelay) ||					// autosleep
+		(pwr.can_sleep && PAD_justReleased(BTN_SLEEP) && power_pressed_at && (now - pwr.resume_tick >= 1000)) // manual short-click sleep
 	)
 	{
 		pwr.requested_sleep = 0;
@@ -4374,6 +4438,7 @@ static void PWR_enterSleep(void)
 }
 static void PWR_exitSleep(void)
 {
+	pwr.resume_tick = SDL_GetTicks();
 	LEDS_popProfileOverride(LIGHT_PROFILE_SLEEP);
 
 	PWR_updateFrequency(-1, true);
@@ -4392,6 +4457,9 @@ static void PWR_exitSleep(void)
 		{
 			VIB_singlePulse(VIB_sleepStrength, VIB_sleepDuration_ms);
 		}
+		PLAT_enableBacklight(1);
+		// Allwinner disp2 can drop early backlight restore right after kernel suspend
+		SDL_Delay(80);
 		PLAT_enableBacklight(1);
 		SND_overrideMute(1);
 		SetVolume(GetVolume());
@@ -4459,6 +4527,9 @@ void PWR_sleep(void)
 	PWR_enterSleep();
 	PWR_waitForWake();
 	PWR_exitSleep();
+	// Drain stale wake power-button events so PWR_update cannot re-sleep immediately
+	SDL_PumpEvents();
+	SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
 	PAD_reset();
 
 	system("gametimectl.elf resume");
@@ -4651,8 +4722,9 @@ void LEDS_applyRules()
 	// - if no other rule applies, use default (or temporary override)
 	// manual rules to be set on demand: LIGHT_PROFILE_SLEEP, LIGHT_PROFILE_AMBIENT
 	else {
-		//LOG_info("LEDS_applyRules: default/override: %i\n", LEDS_getProfileOverride());
-		LEDS_setProfile(LEDS_getProfileOverride());
+		int ov = LEDS_getProfileOverride();
+		if (BrickedUI_syncLED && ov == LIGHT_PROFILE_DEFAULT) return;
+		LEDS_setProfile(ov);
 	}
 }
 

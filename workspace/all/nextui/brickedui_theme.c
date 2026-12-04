@@ -8,18 +8,21 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
-#define BRICKED_STATUS_FILE SHARED_USERDATA_PATH "/.minui/bricked_status.txt"
-#define BRICKED_PREFS_FILE  SHARED_USERDATA_PATH "/.minui/bricked_prefs.txt"
-#define BRICKED_FAVS_FILE   SHARED_USERDATA_PATH "/.minui/bricked_favorites.txt"
-#define BRICKED_MAX_STATUS  256
-#define BRICKED_MAX_FAVS    256
-#define BRICKED_ART_CACHE   24
-#define BRICKED_MAX_SPARKS  24
+#define BRICKED_STATUS_FILE   SHARED_USERDATA_PATH "/.minui/bricked_status.txt"
+#define BRICKED_PREFS_FILE    SHARED_USERDATA_PATH "/.minui/bricked_prefs.txt"
+#define BRICKED_FAVS_FILE     SHARED_USERDATA_PATH "/.minui/bricked_favorites.txt"
+#define BRICKED_PLAYTIME_FILE SHARED_USERDATA_PATH "/.minui/bricked_playtime.txt"
+#define BRICKED_MAX_STATUS    256
+#define BRICKED_MAX_FAVS      256
+#define BRICKED_MAX_PLAYTIME  256
+#define BRICKED_ART_CACHE     32
+#define BRICKED_MAX_SPARKS    24
 
 typedef struct {
 	const char* name;
@@ -39,6 +42,11 @@ typedef struct {
 	char path[256];
 	BrickedStatusTag tag;
 } StatusEntry;
+
+typedef struct {
+	char path[256];
+	uint32_t secs;
+} PlaytimeEntry;
 
 typedef struct {
 	char path[512];
@@ -62,32 +70,45 @@ static StatusEntry status_db[BRICKED_MAX_STATUS];
 static int status_count = 0;
 static char favs_db[BRICKED_MAX_FAVS][256];
 static int favs_count = 0;
+static PlaytimeEntry playtime_db[BRICKED_MAX_PLAYTIME];
+static int playtime_count = 0;
 static ArtCacheSlot art_cache[BRICKED_ART_CACHE];
 static uint32_t art_cache_clock = 0;
 
 static BrickedThemeId cur_theme = BRICKED_THEME_HAMMER;
 static int sfx_enabled = 1;
-static int led_mode = 1;       // 0=Off, 1=Theme, 2=Breath, 3=Rainbow, 4=Warm
+static int led_mode = 1;        // 0=Off, 1=Theme, 2=Breath, 3=Rainbow, 4=Warm
 static int led_brightness = 60; // 20..100
+static int zone_led_mode[BRICKED_LED_ZONE_COUNT] = { 1, 1, 1 };
+static int zone_led_brt[BRICKED_LED_ZONE_COUNT]  = { 60, 60, 60 };
+static int led_cues_enabled = 1;
+static uint32_t led_cue_rgb = 0;
+static uint32_t led_cue_until_ms = 0;
 
 static SDL_Surface* gba_fb = NULL;
+static SDL_Surface* live_hud_surf = NULL;
+static int live_hud_active = 0;
 static SDL_Surface* bezel_surf = NULL;
 static int bezel_tried = 0;
 static int bezel_drawn = 0;
 static SDL_Surface* bezel_last_target = NULL;
 static uint32_t last_led_state = 0xFFFFFFFFu;
 
-// Hammer Metal 240x160 Volume / Brightness HUD state
+// Hammer Metal 240x160 Volume / Brightness HUD & Micro-Toast state
 static int hud_mode = 0;       // 0=hidden, 1=brightness, 2=volume
 static int hud_brightness = 5; // 0..10
 static int hud_volume = 10;    // 0..20
+static char toast_msg[64] = {0};
+static uint32_t toast_accent = 0x22A062;
+static uint32_t toast_until_ms = 0;
 
-// 60fps spring animation state (both Shelf & List views)
+// 60fps spring animation state (both Shelf & List views + Options)
 static uint32_t anim_tick = 0;
 static float shelf_pos = 0.0f;
 static float shelf_vel = 0.0f;
 static float list_pos = 0.0f;
 static float list_vel = 0.0f;
+static float opts_sel_anim = 0.0f;
 static float gloss_sweep = 1.0f;
 static int sparkle_tick = 0;
 static float slots_slide = 1.0f;
@@ -600,12 +621,28 @@ static void loadPrefs(void) {
 	FILE* f = fopen(BRICKED_PREFS_FILE, "r");
 	if (!f) return;
 	int t = 0, s = 1, lm = 1, lb = 60;
-	int n = fscanf(f, "%d %d %d %d", &t, &s, &lm, &lb);
+	int zm0 = -1, zm1 = -1, zm2 = -1, zb0 = -1, zb1 = -1, zb2 = -1, cues = 1;
+	int n = fscanf(f, "%d %d %d %d %d %d %d %d %d %d %d",
+	               &t, &s, &lm, &lb, &zm0, &zm1, &zm2, &zb0, &zb1, &zb2, &cues);
 	if (n >= 1) {
 		if (t >= 0 && t < BRICKED_THEME_COUNT) cur_theme = (BrickedThemeId)t;
 		if (n >= 2) sfx_enabled = s ? 1 : 0;
 		if (n >= 3 && lm >= 0 && lm <= 4) led_mode = lm;
 		if (n >= 4 && lb >= 20 && lb <= 100) led_brightness = lb;
+		if (n >= 10) {
+			if (zm0 >= 0 && zm0 <= 4) zone_led_mode[0] = zm0;
+			if (zm1 >= 0 && zm1 <= 4) zone_led_mode[1] = zm1;
+			if (zm2 >= 0 && zm2 <= 4) zone_led_mode[2] = zm2;
+			if (zb0 >= 20 && zb0 <= 100) zone_led_brt[0] = zb0;
+			if (zb1 >= 20 && zb1 <= 100) zone_led_brt[1] = zb1;
+			if (zb2 >= 20 && zb2 <= 100) zone_led_brt[2] = zb2;
+		} else {
+			for (int i = 0; i < BRICKED_LED_ZONE_COUNT; i++) {
+				zone_led_mode[i] = led_mode;
+				zone_led_brt[i] = led_brightness;
+			}
+		}
+		if (n >= 11) led_cues_enabled = cues ? 1 : 0;
 	}
 	fclose(f);
 }
@@ -613,8 +650,79 @@ static void loadPrefs(void) {
 static void savePrefs(void) {
 	FILE* f = fopen(BRICKED_PREFS_FILE, "w");
 	if (!f) return;
-	fprintf(f, "%d %d %d %d\n", (int)cur_theme, sfx_enabled ? 1 : 0, led_mode, led_brightness);
+	fprintf(f, "%d %d %d %d %d %d %d %d %d %d %d\n",
+	        (int)cur_theme, sfx_enabled ? 1 : 0, led_mode, led_brightness,
+	        zone_led_mode[0], zone_led_mode[1], zone_led_mode[2],
+	        zone_led_brt[0], zone_led_brt[1], zone_led_brt[2],
+	        led_cues_enabled ? 1 : 0);
 	fclose(f);
+}
+
+static void loadPlaytimeDB(void) {
+	playtime_count = 0;
+	FILE* f = fopen(BRICKED_PLAYTIME_FILE, "r");
+	if (!f) return;
+	char line[300];
+	while (fgets(line, sizeof(line), f) && playtime_count < BRICKED_MAX_PLAYTIME) {
+		trimTrailingNewlines(line);
+		char* tab = strchr(line, '\t');
+		if (!tab) continue;
+		*tab = '\0';
+		strncpy(playtime_db[playtime_count].path, line, sizeof(playtime_db[0].path) - 1);
+		playtime_db[playtime_count].path[sizeof(playtime_db[0].path) - 1] = '\0';
+		playtime_db[playtime_count].secs = (uint32_t)strtoul(tab + 1, NULL, 10);
+		playtime_count++;
+	}
+	fclose(f);
+}
+
+static void savePlaytimeDB(void) {
+	FILE* f = fopen(BRICKED_PLAYTIME_FILE, "w");
+	if (!f) return;
+	for (int i = 0; i < playtime_count; i++) {
+		if (playtime_db[i].path[0] && playtime_db[i].secs > 0)
+			fprintf(f, "%s\t%u\n", playtime_db[i].path, (unsigned)playtime_db[i].secs);
+	}
+	fclose(f);
+}
+
+uint32_t BrickedUI_getPlaytime(const char* rom_path) {
+	if (!rom_path || !rom_path[0]) return 0;
+	for (int i = 0; i < playtime_count; i++)
+		if (strcmp(playtime_db[i].path, rom_path) == 0) return playtime_db[i].secs;
+	return 0;
+}
+
+void BrickedUI_addPlaytime(const char* rom_path, uint32_t secs) {
+	if (!rom_path || !rom_path[0] || secs == 0) return;
+	for (int i = 0; i < playtime_count; i++) {
+		if (strcmp(playtime_db[i].path, rom_path) == 0) {
+			playtime_db[i].secs += secs;
+			savePlaytimeDB();
+			return;
+		}
+	}
+	if (playtime_count < BRICKED_MAX_PLAYTIME) {
+		strncpy(playtime_db[playtime_count].path, rom_path, sizeof(playtime_db[0].path) - 1);
+		playtime_db[playtime_count].path[sizeof(playtime_db[0].path) - 1] = '\0';
+		playtime_db[playtime_count].secs = secs;
+		playtime_count++;
+		savePlaytimeDB();
+	}
+}
+
+void BrickedUI_formatPlaytime(uint32_t secs, char* buf, size_t sz) {
+	if (!buf || sz == 0) return;
+	if (secs < 60) {
+		snprintf(buf, sz, "%us", (unsigned)secs);
+	} else if (secs < 3600) {
+		snprintf(buf, sz, "%um", (unsigned)(secs / 60));
+	} else {
+		unsigned h = (unsigned)(secs / 3600);
+		unsigned m = (unsigned)((secs % 3600) / 60);
+		if (m > 0) snprintf(buf, sz, "%uh %um", h, m);
+		else snprintf(buf, sz, "%uh", h);
+	}
 }
 
 static void loadFavs(void) {
@@ -712,6 +820,7 @@ void BrickedUI_init(void) {
 	loadPrefs();
 	loadFavs();
 	loadStatusDB();
+	loadPlaytimeDB();
 	bakeAllSFX();
 }
 
@@ -725,8 +834,10 @@ void BrickedUI_quit(void) {
 	savePrefs();
 	saveFavs();
 	saveStatusDB();
+	savePlaytimeDB();
 	clearArtCache();
 	if (gba_fb) { SDL_FreeSurface(gba_fb); gba_fb = NULL; }
+	if (live_hud_surf) { SDL_FreeSurface(live_hud_surf); live_hud_surf = NULL; }
 	if (bezel_surf) { SDL_FreeSurface(bezel_surf); bezel_surf = NULL; }
 	bezel_tried = 0;
 	bezel_drawn = 0;
@@ -734,6 +845,24 @@ void BrickedUI_quit(void) {
 
 void BrickedUI_invalidateBezel(void) {
 	bezel_drawn = 0;
+}
+
+void BrickedUI_clearSlotCache(void) {
+	for (int i = 0; i < BRICKED_ART_CACHE; i++) {
+		if (art_cache[i].path[0] && strstr(art_cache[i].path, ".bmp")) {
+			if (art_cache[i].surf) { SDL_FreeSurface(art_cache[i].surf); art_cache[i].surf = NULL; }
+			art_cache[i].path[0] = '\0';
+			art_cache[i].missing = 0;
+			art_cache[i].used_tick = 0;
+		}
+	}
+}
+
+void BrickedUI_showToast(const char* msg, uint32_t accent_hex) {
+	if (!msg || !msg[0]) return;
+	snprintf(toast_msg, sizeof(toast_msg), "%s", msg);
+	toast_accent = accent_hex ? accent_hex : THEMES[cur_theme].accent;
+	toast_until_ms = SDL_GetTicks() + 1350;
 }
 
 int  BrickedUI_getSfxEnabled(void) { return sfx_enabled; }
@@ -745,6 +874,7 @@ void BrickedUI_setSfxEnabled(int enabled) {
 BrickedThemeId BrickedUI_getTheme(void) { return cur_theme; }
 void BrickedUI_cycleTheme(void) {
 	cur_theme = (BrickedThemeId)((cur_theme + 1) % BRICKED_THEME_COUNT);
+	last_led_state = 0xFFFFFFFFu;
 	savePrefs();
 }
 const char* BrickedUI_getThemeName(BrickedThemeId id) {
@@ -756,6 +886,24 @@ BrickedStatusTag BrickedUI_getStatusTag(const char* rom_path) {
 	for (int i = 0; i < status_count; i++)
 		if (strcmp(status_db[i].path, rom_path) == 0) return status_db[i].tag;
 	return BRICKED_STATUS_NONE;
+}
+
+void BrickedUI_setStatusTag(const char* rom_path, BrickedStatusTag tag) {
+	if (!rom_path || !rom_path[0]) return;
+	for (int i = 0; i < status_count; i++) {
+		if (strcmp(status_db[i].path, rom_path) == 0) {
+			status_db[i].tag = tag;
+			saveStatusDB();
+			return;
+		}
+	}
+	if (tag != BRICKED_STATUS_NONE && status_count < BRICKED_MAX_STATUS) {
+		strncpy(status_db[status_count].path, rom_path, sizeof(status_db[status_count].path) - 1);
+		status_db[status_count].path[sizeof(status_db[status_count].path) - 1] = '\0';
+		status_db[status_count].tag = tag;
+		status_count++;
+		saveStatusDB();
+	}
 }
 
 BrickedStatusTag BrickedUI_cycleStatusTag(const char* rom_path) {
@@ -786,11 +934,30 @@ const char* BrickedUI_statusTagLabel(BrickedStatusTag tag) {
 	}
 }
 
+int BrickedUI_getStatusCount(BrickedStatusTag tag) {
+	int c = 0;
+	for (int i = 0; i < status_count; i++)
+		if (status_db[i].tag == tag && status_db[i].path[0]) c++;
+	return c;
+}
+
+const char* BrickedUI_getStatusPathByTag(BrickedStatusTag tag, int idx) {
+	int c = 0;
+	for (int i = 0; i < status_count; i++) {
+		if (status_db[i].tag == tag && status_db[i].path[0]) {
+			if (c == idx) return status_db[i].path;
+			c++;
+		}
+	}
+	return NULL;
+}
+
 int BrickedUI_getLedMode(void) { return led_mode; }
 void BrickedUI_setLedMode(int mode) {
 	if (mode < 0) mode = 4;
 	if (mode > 4) mode = 0;
 	led_mode = mode;
+	for (int i = 0; i < BRICKED_LED_ZONE_COUNT; i++) zone_led_mode[i] = mode;
 	last_led_state = 0xFFFFFFFFu;
 	savePrefs();
 }
@@ -809,8 +976,46 @@ void BrickedUI_setLedBrightness(int pct) {
 	if (pct < 20) pct = 20;
 	if (pct > 100) pct = 100;
 	led_brightness = pct;
+	for (int i = 0; i < BRICKED_LED_ZONE_COUNT; i++) zone_led_brt[i] = pct;
 	last_led_state = 0xFFFFFFFFu;
 	savePrefs();
+}
+
+int BrickedUI_getZoneLedMode(int zone) {
+	if (zone < 0 || zone >= BRICKED_LED_ZONE_COUNT) return led_mode;
+	return zone_led_mode[zone];
+}
+void BrickedUI_setZoneLedMode(int zone, int mode) {
+	if (zone < 0 || zone >= BRICKED_LED_ZONE_COUNT) return;
+	if (mode < 0) mode = 4;
+	if (mode > 4) mode = 0;
+	zone_led_mode[zone] = mode;
+	last_led_state = 0xFFFFFFFFu;
+	savePrefs();
+}
+int BrickedUI_getZoneLedBrightness(int zone) {
+	if (zone < 0 || zone >= BRICKED_LED_ZONE_COUNT) return led_brightness;
+	return zone_led_brt[zone];
+}
+void BrickedUI_setZoneLedBrightness(int zone, int pct) {
+	if (zone < 0 || zone >= BRICKED_LED_ZONE_COUNT) return;
+	if (pct < 20) pct = 20;
+	if (pct > 100) pct = 100;
+	zone_led_brt[zone] = pct;
+	last_led_state = 0xFFFFFFFFu;
+	savePrefs();
+}
+int BrickedUI_getLedCuesEnabled(void) { return led_cues_enabled; }
+void BrickedUI_setLedCuesEnabled(int enabled) {
+	led_cues_enabled = enabled ? 1 : 0;
+	last_led_state = 0xFFFFFFFFu;
+	savePrefs();
+}
+void BrickedUI_flashLedCue(uint32_t rgb, int duration_ms) {
+	if (!led_cues_enabled || CFG_getMuteLEDs()) return;
+	led_cue_rgb = rgb & 0xFFFFFFu;
+	led_cue_until_ms = SDL_GetTicks() + (uint32_t)(duration_ms > 0 ? duration_ms : 350);
+	last_led_state = 0xFFFFFFFFu;
 }
 
 static void writeSysfsStr(const char* path, const char* val) {
@@ -820,42 +1025,66 @@ static void writeSysfsStr(const char* path, const char* val) {
 	fclose(f);
 }
 
+static void applyZoneSysfs(const char* scale_path, const char* zone_id, int mode, int brt, uint32_t col, int force_eff) {
+	char bbuf[16], cbuf[16], ebuf[8], p[64];
+	int eff = (force_eff > 0) ? force_eff : ((mode == 2) ? 5 : ((mode == 3) ? 6 : 4));
+	int out_brt = (mode == 0) ? 0 : brt;
+	snprintf(bbuf, sizeof(bbuf), "%d\n", out_brt);
+	if (scale_path) writeSysfsStr(scale_path, bbuf);
+	if (out_brt > 0) {
+		snprintf(cbuf, sizeof(cbuf), "%06X\n", col & 0xFFFFFFu);
+		snprintf(ebuf, sizeof(ebuf), "%d\n", eff);
+		snprintf(p, sizeof(p), "/sys/class/led_anim/effect_cycles_%s", zone_id);
+		writeSysfsStr(p, "-1\n");
+		snprintf(p, sizeof(p), "/sys/class/led_anim/effect_duration_%s", zone_id);
+		writeSysfsStr(p, (eff == 5) ? "1500\n" : "1000\n");
+		snprintf(p, sizeof(p), "/sys/class/led_anim/effect_rgb_hex_%s", zone_id);
+		writeSysfsStr(p, cbuf);
+		snprintf(p, sizeof(p), "/sys/class/led_anim/effect_%s", zone_id);
+		writeSysfsStr(p, ebuf);
+	}
+}
+
 void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct) {
 	(void)accent_rgb;
-	int muted = CFG_getMuteLEDs() || (led_mode == 0);
-	int brt = muted ? 0 : led_brightness;
-	int eff = (led_mode == 2) ? 5 : ((led_mode == 3) ? 6 : 4); // 4=solid, 5=breath, 6=rainbow
-	uint32_t col = (led_mode == 4) ? 0xFFE4B8u : THEMES[cur_theme].accent;
-	if (!muted && battery_pct > 0 && battery_pct <= 15) col = 0xE86820u;
-	else if (!muted && has_paused_game && led_mode != 4) col = THEMES[cur_theme].accentHi;
-	col &= 0xFFFFFFu;
-
-	uint32_t state = (col ^ ((uint32_t)brt << 24) ^ ((uint32_t)eff << 17) ^ ((uint32_t)led_mode << 12));
-	if (state == last_led_state) return;
-	last_led_state = state;
-
-	char bbuf[16], cbuf[16], ebuf[8];
-	snprintf(bbuf, sizeof(bbuf), "%d\n", brt);
-	snprintf(cbuf, sizeof(cbuf), "%06X\n", col);
-	snprintf(ebuf, sizeof(ebuf), "%d\n", eff);
-
-	writeSysfsStr("/sys/class/led_anim/max_scale", bbuf);
-	writeSysfsStr("/sys/class/led_anim/max_scale_lr", bbuf);
-	writeSysfsStr("/sys/class/led_anim/max_scale_f1f2", bbuf);
-	if (brt > 0) {
-		static const char* zones[4] = { "m", "lr", "f1", "f2" };
-		for (int i = 0; i < 4; i++) {
-			char p[64];
-			snprintf(p, sizeof(p), "/sys/class/led_anim/effect_cycles_%s", zones[i]);
-			writeSysfsStr(p, "-1\n");
-			snprintf(p, sizeof(p), "/sys/class/led_anim/effect_duration_%s", zones[i]);
-			writeSysfsStr(p, "1500\n");
-			snprintf(p, sizeof(p), "/sys/class/led_anim/effect_rgb_hex_%s", zones[i]);
-			writeSysfsStr(p, cbuf);
-			snprintf(p, sizeof(p), "/sys/class/led_anim/effect_%s", zones[i]);
-			writeSysfsStr(p, ebuf);
-		}
+	uint32_t now = SDL_GetTicks();
+	int cue_active = (led_cues_enabled && led_cue_until_ms != 0 && now < led_cue_until_ms);
+	if (!cue_active && led_cue_until_ms != 0) {
+		led_cue_until_ms = 0;
+		last_led_state = 0xFFFFFFFFu;
 	}
+	int global_mute = CFG_getMuteLEDs();
+	int low_bat = (!global_mute && led_cues_enabled && battery_pct > 0 && battery_pct <= 15);
+
+	uint32_t h = (uint32_t)(cur_theme << 28) ^ (uint32_t)(global_mute << 27) ^ (uint32_t)(low_bat << 26)
+	           ^ (uint32_t)(has_paused_game << 25) ^ (uint32_t)(cue_active ? (led_cue_rgb ^ 0xA55A00u) : 0);
+	for (int i = 0; i < BRICKED_LED_ZONE_COUNT; i++) {
+		h = (h * 31u) ^ ((uint32_t)zone_led_mode[i] << 8) ^ (uint32_t)zone_led_brt[i];
+	}
+	if (h == last_led_state) return;
+	last_led_state = h;
+
+	uint32_t base_col = has_paused_game ? THEMES[cur_theme].accentHi : THEMES[cur_theme].accent;
+
+	// Zone 0: Top/Back Bar (m)
+	int m0 = global_mute ? 0 : zone_led_mode[0];
+	uint32_t c0 = (m0 == 4) ? 0xFFE4B8u : base_col;
+	int f0 = 0;
+	if (low_bat && m0 != 0) { c0 = 0xE83820u; f0 = 5; } // gentle red/amber pulse on low battery
+	applyZoneSysfs("/sys/class/led_anim/max_scale", "m", m0, zone_led_brt[0], c0, f0);
+
+	// Zone 1: Triggers (lr)
+	int m1 = global_mute ? 0 : zone_led_mode[1];
+	uint32_t c1 = (m1 == 4) ? 0xFFE4B8u : base_col;
+	int f1 = 0;
+	if (cue_active && m1 != 0) { c1 = led_cue_rgb; f1 = 4; }
+	applyZoneSysfs("/sys/class/led_anim/max_scale_lr", "lr", m1, zone_led_brt[1], c1, f1);
+
+	// Zone 2: Function keys (f1 + f2 share max_scale_f1f2)
+	int m2 = global_mute ? 0 : zone_led_mode[2];
+	uint32_t c2 = (m2 == 4) ? 0xFFE4B8u : base_col;
+	applyZoneSysfs("/sys/class/led_anim/max_scale_f1f2", "f1", m2, zone_led_brt[2], c2, 0);
+	applyZoneSysfs(NULL, "f2", m2, zone_led_brt[2], c2, 0);
 }
 
 void BrickedUI_onNavigate(int dir, int view_mode) {
@@ -886,6 +1115,7 @@ int BrickedUI_isAnimating(void) {
 	if (gloss_sweep < 1.0f) return 1;
 	if (sparkle_tick > 0 || spark_count > 0) return 1;
 	if (slots_slide < 0.99f) return 1;
+	if (toast_until_ms != 0 && SDL_GetTicks() < toast_until_ms) return 1;
 	return 0;
 }
 
@@ -1104,45 +1334,103 @@ static void drawPinnedDock240(SDL_Surface* s, SDL_Surface* paused_shot, BrickedV
 }
 
 static void drawSaveStateSheet240(SDL_Surface* s, const char* emu_name, const char* rom_file,
-                                  const char* title, int slot_idx, uint32_t mood) {
+                                  const char* rom_path, const char* title, int slot_idx,
+                                  int is_save_mode, uint32_t mood) {
 	const BrickedTheme* th = &THEMES[cur_theme];
 	slots_slide += (1.0f - slots_slide) * 0.30f;
 	if (slots_slide > 0.99f) slots_slide = 1.0f;
-	blendRect(s, 0, 17, 240, 129, 0x12161C, 132);
-	int x = 10, y = 21 + (int)((1.0f - slots_slide) * 125.0f), w = 220, h = 120;
+	blendRect(s, 0, 17, 240, 129, 0x12161C, 138);
+	int x = 6, y = 18 + (int)((1.0f - slots_slide) * 128.0f), w = 228, h = 125;
 	drawSculptedFrame(s, x, y, w, h, mood, th->bar, 0xFFFFFF, th->floorLine);
 	fillRect(s, x + 2, y + 2, w - 4, 13, mood);
+
 	char hdr[96];
-	snprintf(hdr, sizeof(hdr), "%s * Save States", title ? title : (rom_file ? rom_file : "Game"));
-	drawVWFClipped(s, hdr, x + 7, y + 5, 180, 0xFFFFFF, 1);
+	snprintf(hdr, sizeof(hdr), "%s * %s", title ? title : (rom_file ? rom_file : "Game"),
+	         is_save_mode ? "Save State" : "Save States");
+	drawVWFClipped(s, hdr, x + 7, y + 5, 168, 0xFFFFFF, 1);
 
-	int sx = x + 7, sy = y + 20, sw = 114, sh = 76;
-	fillRect(s, sx - 1, sy - 1, sw + 2, sh + 2, 0x1C2026);
-	char bmp_path[512];
-	snprintf(bmp_path, sizeof(bmp_path), "%s/.minui/%s/%s.%d.bmp",
-	         SHARED_USERDATA_PATH, emu_name ? emu_name : "", rom_file ? rom_file : "", slot_idx);
-	if (exists(bmp_path)) {
-		SDL_Surface* bmp = IMG_Load(bmp_path);
-		if (bmp) { SDL_Rect dst = { sx, sy, sw, sh }; SDL_BlitScaled(bmp, NULL, s, &dst); SDL_FreeSurface(bmp); }
+	// Optional playtime badge on top-right of header
+	uint32_t pt = rom_path ? BrickedUI_getPlaytime(rom_path) : 0;
+	if (pt > 0) {
+		char pt_s[20];
+		BrickedUI_formatPlaytime(pt, pt_s, sizeof(pt_s));
+		int pw = measureVWF(pt_s, 0);
+		drawVWF(s, pt_s, x + w - pw - 7, y + 5, 0xE8FFF2, 0);
+	}
+
+	// Scan all 8 slots for timestamps to mark the newest save
+	char bmp_paths[8][512];
+	time_t mtimes[8];
+	int latest_slot = -1;
+	time_t latest_mt = 0;
+	for (int i = 0; i < 8; i++) {
+		snprintf(bmp_paths[i], sizeof(bmp_paths[i]), "%s/.minui/%s/%s.%d.bmp",
+		         SHARED_USERDATA_PATH, emu_name ? emu_name : "", rom_file ? rom_file : "", i);
+		struct stat st;
+		if (stat(bmp_paths[i], &st) == 0) {
+			mtimes[i] = st.st_mtime;
+			if (st.st_mtime > latest_mt) { latest_mt = st.st_mtime; latest_slot = i; }
+		} else {
+			mtimes[i] = 0;
+		}
+	}
+
+	// 4 columns x 2 rows visual thumbnail grid (all 8 slots visible together)
+	const int cols = 4;
+	const int cw = 51, ch = 39, gap_x = 4, gap_y = 5;
+	int gx0 = x + 6, gy0 = y + 19;
+	for (int i = 0; i < 8; i++) {
+		int col = i % cols, row = i / cols;
+		int cx = gx0 + col * (cw + gap_x);
+		int cy = gy0 + row * (ch + gap_y);
+		int sel = (i == slot_idx);
+		int is_latest = (i == latest_slot);
+
+		if (sel) {
+			pxNotchedRect(s, cx - 2, cy - 2, cw + 4, ch + 4, mood);
+			fillRect(s, cx - 1, cy - 1, cw + 2, ch + 2, 0xFFFFFF);
+		} else {
+			fillRect(s, cx - 1, cy - 1, cw + 2, ch + 2, th->barLine);
+		}
+		fillRect(s, cx, cy, cw, ch, 0x161A20);
+
+		SDL_Surface* shot = (mtimes[i] > 0) ? getCachedArt(bmp_paths[i]) : NULL;
+		if (shot) {
+			SDL_Rect dst = { cx + 1, cy + 1, cw - 2, ch - 2 };
+			SDL_BlitScaled(shot, NULL, s, &dst);
+		} else {
+			drawVWF(s, "EMPTY", cx + (cw - measureVWF("EMPTY", 0)) / 2, cy + 17, 0x5A6474, 0);
+		}
+
+		// Slot number badge (top-left)
+		fillRect(s, cx + 1, cy + 1, 13, 8, sel ? mood : 0x14181E);
+		char sb[6]; snprintf(sb, sizeof(sb), "S%d", i + 1);
+		drawVWF(s, sb, cx + 3, cy + 2, 0xFFFFFF, 0);
+
+		// Most recent save indicator (top-right)
+		if (is_latest) {
+			fillRect(s, cx + cw - 19, cy + 1, 18, 8, 0xD89818);
+			drawVWF(s, "NEW", cx + cw - 17, cy + 2, 0xFFFFFF, 0);
+		}
+	}
+
+	// Footer metadata bar for the selected slot
+	int fy = y + h - 18;
+	fillRect(s, x + 6, fy, w - 12, 1, th->barLine);
+	char foot[80];
+	if (mtimes[slot_idx] > 0) {
+		struct tm* lt = localtime(&mtimes[slot_idx]);
+		char tbuf[32] = "";
+		if (lt) strftime(tbuf, sizeof(tbuf), "%b %d %H:%M", lt);
+		snprintf(foot, sizeof(foot), "Slot %d * %s%s", slot_idx + 1, tbuf,
+		         (slot_idx == latest_slot) ? " (Latest)" : "");
 	} else {
-		fillRect(s, sx, sy, sw, sh, 0x161A20);
-		drawVWF(s, "Empty Slot", sx + 32, sy + 34, 0x8A94A4, 0);
+		snprintf(foot, sizeof(foot), "Slot %d * Empty Slot", slot_idx + 1);
 	}
-	fillRect(s, sx + 2, sy + 2, 22, 9, 0x14181E);
-	char sb[8]; snprintf(sb, sizeof(sb), "S%d", slot_idx + 1);
-	drawVWF(s, sb, sx + 5, sy + 3, 0x6BE8A8, 1);
-
-	int rx = sx + sw + 6, rw = w - (rx - x) - 7;
-	int win_start = (slot_idx >= 4) ? (slot_idx - 3) : 0;
-	for (int k = 0; k < 4; k++) {
-		int si = win_start + k, ry = y + 20 + k * 20, active = (si == slot_idx);
-		pxNotchedRect(s, rx, ry, rw, 17, active ? mood : th->floor);
-		char slbl[24]; snprintf(slbl, sizeof(slbl), "Slot %d", si + 1);
-		drawVWF(s, slbl, rx + 5, ry + 5, active ? 0xFFFFFF : th->ink, active);
-	}
-	char foot[64];
-	snprintf(foot, sizeof(foot), "Slot %d / 8  *  A: Load  *  B: Close", slot_idx + 1);
-	drawVWFClipped(s, foot, x + 7, y + 102, w - 14, th->ink, 1);
+	drawVWFClipped(s, foot, x + 7, fy + 4, 152, th->ink, 1);
+	const char* act = is_save_mode ? "A: Save" : "A: Load";
+	int aw = measureVWF(act, 1);
+	drawVWF(s, act, x + w - aw - 8, fy + 4, mood, 1);
 }
 
 void BrickedUI_setHud(int show_setting, int brightness, int volume) {
@@ -1177,6 +1465,22 @@ static void drawHudOverlay240(SDL_Surface* s) {
 	else snprintf(num, sizeof(num), "%d%%", (val * 100) / maxv);
 	int nw = measureVWF(num, 1);
 	drawVWF(s, num, x + w - nw - 6, y + 6, th->ink, 1);
+}
+
+static void drawToastOverlay240(SDL_Surface* s) {
+	if (!s || !toast_msg[0] || toast_until_ms == 0) return;
+	uint32_t now = SDL_GetTicks();
+	if (now >= toast_until_ms) { toast_until_ms = 0; toast_msg[0] = '\0'; return; }
+	const BrickedTheme* th = &THEMES[cur_theme];
+	int tw = measureVWF(toast_msg, 1);
+	int w = tw + 20;
+	if (w > 224) w = 224;
+	int x = (240 - w) / 2;
+	int y = (hud_mode == 1 || hud_mode == 2) ? 41 : 20;
+	pxNotchedRect(s, x + 1, y + 1, w, 15, 0x101318);
+	pxNotchedRect(s, x, y, w, 15, th->ink);
+	fillRect(s, x + 2, y + 2, 3, 11, toast_accent);
+	drawVWFClipped(s, toast_msg, x + 8, y + 4, w - 12, 0xFFFFFF, 1);
 }
 
 char BrickedUI_kbChar(int shift, int row, int col) {
@@ -1214,27 +1518,118 @@ static const char* fmtTimeout(int secs, char* buf, size_t sz) {
 	return buf;
 }
 
-static void drawSettingsRows240(SDL_Surface* s, int x, int y, int w, const char** labels, const char** vals, int count, int sel_idx, const BrickedTheme* th) {
+// Visual graphic value renderer: pill toggles for ON/OFF, segmented bars for sliders, color swatches for LEDs/Themes
+static void drawVisualValue240(SDL_Surface* s, int right_x, int ry, const char* val, int sel, const BrickedTheme* th) {
+	if (!val || !val[0]) return;
+
+	// 1) Graphical Pill Toggle Switch for ON / OFF
+	if (strcmp(val, "ON") == 0 || strcmp(val, "OFF") == 0 || strcmp(val, "On") == 0 || strcmp(val, "Off") == 0) {
+		int is_on = (val[1] == 'N' || val[1] == 'n');
+		int tw = 26, tx = right_x - tw;
+		pxNotchedRect(s, tx, ry, tw, 11, is_on ? th->accent : 0x626A76);
+		if (is_on) {
+			fillRect(s, tx + 2, ry + 1, tw - 4, 1, th->accentHi);
+			pxNotchedRect(s, tx + tw - 10, ry + 2, 8, 7, 0xFFFFFF);
+		} else {
+			pxNotchedRect(s, tx + 2, ry + 2, 8, 7, 0xDFE4EA);
+		}
+		return;
+	}
+
+	// 2) Segmented Graphic Slider Bar for "< X/Y >" or "< X% >"
+	int v = 0, mv = 0;
+	if (sscanf(val, "< %d/%d >", &v, &mv) == 2 && mv > 0) {
+		char nbuf[12]; snprintf(nbuf, sizeof(nbuf), "%d", v);
+		int nw = measureVWF(nbuf, 1);
+		int segs = 8, bw = segs * 5 + 2;
+		int bx = right_x - nw - 6 - bw;
+		int filled = (v * segs + mv / 2) / mv;
+		if (v > 0 && filled == 0) filled = 1;
+		for (int k = 0; k < segs; k++) {
+			fillRect(s, bx + k * 5, ry + 2, 4, 7, (k < filled) ? (sel ? th->accent : th->ink) : th->barLine);
+			if (k < filled && sel) fillRect(s, bx + k * 5, ry + 2, 4, 2, th->accentHi);
+		}
+		drawVWF(s, nbuf, right_x - nw, ry + 2, sel ? th->accent : th->ink, 1);
+		return;
+	}
+	if (sscanf(val, "< %d%% >", &v) == 1) {
+		char nbuf[12]; snprintf(nbuf, sizeof(nbuf), "%d%%", v);
+		int nw = measureVWF(nbuf, 1);
+		int segs = 5, bw = segs * 6 + 2;
+		int bx = right_x - nw - 6 - bw;
+		int filled = (v * segs + 50) / 100;
+		if (v > 0 && filled == 0) filled = 1;
+		for (int k = 0; k < segs; k++) {
+			fillRect(s, bx + k * 6, ry + 2, 5, 7, (k < filled) ? (sel ? th->accent : th->ink) : th->barLine);
+			if (k < filled && sel) fillRect(s, bx + k * 6, ry + 2, 5, 2, th->accentHi);
+		}
+		drawVWF(s, nbuf, right_x - nw, ry + 2, sel ? th->accent : th->ink, 1);
+		return;
+	}
+
+	// 3) Color Swatch Dot for LED modes / Themes
+	uint32_t swatch = 0;
+	if (strcmp(val, "Theme") == 0 || strcmp(val, "Breath") == 0) swatch = th->accent;
+	else if (strcmp(val, "Warm") == 0) swatch = 0xFFE4B8;
+	else if (strcmp(val, "Rainbow") == 0) swatch = 0xE25A18;
+	else if (strcmp(val, "Hammer Metal") == 0) swatch = 0x22A062;
+	else if (strcmp(val, "GBA Indigo") == 0) swatch = 0x4A44A8;
+	else if (strcmp(val, "Spice Orange") == 0) swatch = 0xE25A18;
+	else if (strcmp(val, "Famicom") == 0) swatch = 0x9C1C34;
+
+	int vw = measureVWF(val, 1);
+	int extra = swatch ? 8 : 0;
+	pxNotchedRect(s, right_x - vw - 10 - extra, ry, vw + 10 + extra, 11, sel ? th->accent : 0x282C34);
+	if (swatch) {
+		fillRect(s, right_x - vw - 6 - extra, ry + 3, 5, 5, 0xFFFFFF);
+		fillRect(s, right_x - vw - 5 - extra, ry + 4, 3, 3, swatch);
+	}
+	drawVWF(s, val, right_x - vw - 5, ry + 2, 0xFFFFFF, 1);
+}
+
+static void drawSettingsRows240(SDL_Surface* s, int x, int y, int w, const char** labels, const char** vals, int count, int sel_idx, float* sel_anim_ptr, const BrickedTheme* th) {
 	const int max_vis = 6;
 	int win = (sel_idx >= max_vis) ? (sel_idx - max_vis + 1) : 0;
 	if (count > max_vis && win > count - max_vis) win = count - max_vis;
 	if (win < 0) win = 0;
+
+	float target_vis = (float)(sel_idx - win);
+	if (sel_anim_ptr) {
+		*sel_anim_ptr += (target_vis - *sel_anim_ptr) * 0.35f;
+		if (fabsf(target_vis - *sel_anim_ptr) < 0.02f) *sel_anim_ptr = target_vis;
+		int hl_y = y + 20 + (int)(*sel_anim_ptr * 16.0f);
+		pxNotchedRect(s, x + 6, hl_y, w - 12, 14, th->floor);
+		fillRect(s, x + 7, hl_y + 2, 2, 10, th->accent);
+	}
+
 	for (int k = 0; k < max_vis && (win + k) < count; k++) {
 		int i = win + k;
 		int ry = y + 21 + k * 16, sel = (i == sel_idx);
-		if (sel) pxNotchedRect(s, x + 6, ry - 1, w - 12, 14, th->floor);
-		drawVWF(s, labels[i], x + 11, ry + 2, sel ? th->accent : th->ink, sel);
-		int vw = measureVWF(vals[i], 1);
-		pxNotchedRect(s, x + w - vw - 18, ry, vw + 10, 11, sel ? th->accent : 0x282C34);
-		drawVWF(s, vals[i], x + w - vw - 13, ry + 2, 0xFFFFFF, 1);
+		if (!sel_anim_ptr && sel) {
+			pxNotchedRect(s, x + 6, ry - 1, w - 12, 14, th->floor);
+			fillRect(s, x + 7, ry + 1, 2, 10, th->accent);
+		}
+		drawVWFClipped(s, labels[i], x + 12, ry + 2, 114, sel ? th->accent : th->ink, sel);
+		drawVisualValue240(s, x + w - 10, ry, vals[i], sel, th);
+	}
+
+	// Scrollbar indicator if more than 6 rows
+	if (count > max_vis) {
+		int sbh = 94, sh = (sbh * max_vis) / count; if (sh < 14) sh = 14;
+		int sy = y + 21 + (win * (sbh - sh)) / (count - max_vis);
+		fillRect(s, x + w - 5, y + 21, 2, sbh, th->barLine);
+		fillRect(s, x + w - 5, sy, 2, sh, th->accent);
 	}
 }
 
 static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, BrickedViewMode view_mode, int cart_mode) {
 	const BrickedTheme* th = &THEMES[cur_theme];
-	cfg->slide += (1.0f - cfg->slide) * 0.30f;
+	cfg->slide += (1.0f - cfg->slide) * 0.32f;
 	if (cfg->slide > 0.99f) cfg->slide = 1.0f;
-	blendRect(s, 0, 0, 240, 146, 0x12161C, 118);
+	cfg->tab_anim += ((float)cfg->tab - cfg->tab_anim) * 0.32f;
+	if (fabsf((float)cfg->tab - cfg->tab_anim) < 0.02f) cfg->tab_anim = (float)cfg->tab;
+
+	blendRect(s, 0, 0, 240, 146, 0x12161C, 124);
 	int x = 8, y = 16 + (int)((1.0f - cfg->slide) * 140.0f), w = 224, h = 126;
 	drawSculptedFrame(s, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
 	fillRect(s, x + 2, y + 2, w - 4, 15, th->ink);
@@ -1310,22 +1705,32 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 		return;
 	}
 
-	// Main 5-Tab Header (Display | System | Wi-Fi | BT | Scrape)
-	const char* tabs[5] = { "Display", "System", "Wi-Fi", "BT", "Scrape" };
+	// Main 5-Tab Header (Display | System | Wi-Fi | BT | Tools) with animated sliding pill
+	const char* tabs[5] = { "Display", "System", "Wi-Fi", "BT", "Tools" };
+	int pill_x = x + 6 + (int)(cfg->tab_anim * 43.0f);
+	pxNotchedRect(s, pill_x, y + 4, 41, 11, th->accent);
 	for (int i = 0; i < 5; i++) {
 		int tx = x + 6 + i * 43, active = (i == cfg->tab);
-		if (active) pxNotchedRect(s, tx, y + 4, 41, 11, th->accent);
 		drawVWF(s, tabs[i], tx + (41 - measureVWF(tabs[i], active)) / 2, y + 6, active ? 0xFFFFFF : 0x9AA4B2, active);
 	}
 
 	if (cfg->tab == 0) {
-		char brt_s[16], tmp_s[16], vol_s[16], led_b[16];
+		char brt_s[16], tmp_s[16], vol_s[16], zb0[16], zb1[16], zb2[16];
 		snprintf(brt_s, sizeof(brt_s), "< %d/10 >", cfg->brightness);
 		snprintf(tmp_s, sizeof(tmp_s), "< %d/40 >", cfg->colortemp);
 		snprintf(vol_s, sizeof(vol_s), "< %d/20 >", cfg->volume);
-		snprintf(led_b, sizeof(led_b), "< %d%% >", led_brightness);
-		const char* labels[9] = { "Shell Theme", "UI Sound SFX", "Home Layout", "Art Style", "Brightness", "Color Temp", "Volume", "Ambient Lights", "LED Brightness" };
-		const char* vals[9] = {
+		snprintf(zb0, sizeof(zb0), "< %d%% >", zone_led_brt[0]);
+		snprintf(zb1, sizeof(zb1), "< %d%% >", zone_led_brt[1]);
+		snprintf(zb2, sizeof(zb2), "< %d%% >", zone_led_brt[2]);
+		const char* labels[14] = {
+			"Shell Theme", "UI Sound SFX", "Home Layout", "Art Style",
+			"Brightness", "Color Temp", "Volume",
+			"Top Bar LED", "Top Bar Brt",
+			"Triggers LED", "Triggers Brt",
+			"FN Keys LED", "FN Keys Brt",
+			"LED Status Cues"
+		};
+		const char* vals[14] = {
 			THEMES[cur_theme].name,
 			sfx_enabled ? "ON" : "OFF",
 			view_mode == BRICKED_VIEW_SHELF ? "Shelf" : "List",
@@ -1333,10 +1738,15 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 			brt_s,
 			tmp_s,
 			vol_s,
-			BrickedUI_getLedModeName(led_mode),
-			led_b
+			BrickedUI_getLedModeName(zone_led_mode[0]),
+			zb0,
+			BrickedUI_getLedModeName(zone_led_mode[1]),
+			zb1,
+			BrickedUI_getLedModeName(zone_led_mode[2]),
+			zb2,
+			led_cues_enabled ? "ON" : "OFF"
 		};
-		drawSettingsRows240(s, x, y, w, labels, vals, 9, cfg->idx, th);
+		drawSettingsRows240(s, x, y, w, labels, vals, 14, cfg->idx, &cfg->sel_anim, th);
 	} else if (cfg->tab == 1) {
 		char st_b[12], sl_b[12];
 		const char* fmt_names[3] = { "NextUI", "RetroArch", "Legacy" };
@@ -1357,7 +1767,7 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 			"Run >",
 			"Run >"
 		};
-		drawSettingsRows240(s, x, y, w, labels, vals, 10, cfg->idx, th);
+		drawSettingsRows240(s, x, y, w, labels, vals, 10, cfg->idx, &cfg->sel_anim, th);
 	} else if (cfg->tab == 2) {
 		char ra_u[24];
 		snprintf(ra_u, sizeof(ra_u), "%s", cfg->ra_user[0] ? cfg->ra_user : "Set User >");
@@ -1370,7 +1780,7 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 			cfg->ra_hardcore ? "ON" : "OFF",
 			ra_u
 		};
-		drawSettingsRows240(s, x, y, w, rlbl, rval, 6, cfg->idx, th);
+		drawSettingsRows240(s, x, y, w, rlbl, rval, 6, cfg->idx, &cfg->sel_anim, th);
 	} else if (cfg->tab == 3) {
 		const char* sink_names[3] = { "Speaker", "Bluetooth", "USB DAC" };
 		const char* rlbl[3] = { "Bluetooth Radio", "Scan & Pair Device", "Audio Output" };
@@ -1379,17 +1789,23 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 			cfg->bt_connected ? "Connected" : "Scan >",
 			sink_names[cfg->audio_sink % 3]
 		};
-		drawSettingsRows240(s, x, y, w, rlbl, rval, 3, cfg->idx, th);
+		drawSettingsRows240(s, x, y, w, rlbl, rval, 3, cfg->idx, &cfg->sel_anim, th);
 		drawVWF(s, cfg->bt_connected ? "Status: Device Connected" : "Status: Ready for Audio / Pads", x + 12, y + 84, cfg->bt_connected ? th->accent : th->ink, cfg->bt_connected);
 		if (cfg->status_msg[0]) drawVWFClipped(s, cfg->status_msg, x + 12, y + 99, w - 24, th->accent, 1);
 		else drawVWF(s, "Supports BT Audio & Gamepads", x + 12, y + 99, th->muted, 0);
 	} else {
-		drawVWF(s, "Source: Libretro (No Auth)", x + 10, y + 24, th->accent, 1);
-		drawVWF(s, "thumbnails.libretro.com", x + 10, y + 36, th->muted, 0);
-		pxNotchedRect(s, x + 10, y + 52, w - 20, 18, th->accent);
-		drawVWF(s, "A: Scan New Games & Scrape", x + 24, y + 58, 0xFFFFFF, 1);
-		drawVWF(s, "Saves art to /Roms/*/.media/", x + 10, y + 80, th->ink, 0);
-		drawVWF(s, "Connect Wi-Fi first to scrape", x + 10, y + 94, th->muted, 0);
+		// Tab 4: Tools (Scan & Scrape + all Tools/*.pak)
+		if (cfg->tool_count > 0) {
+			const char* tlbl[BRICKED_SCAN_MAX];
+			const char* tval[BRICKED_SCAN_MAX];
+			for (int i = 0; i < cfg->tool_count; i++) {
+				tlbl[i] = cfg->tool_names[i];
+				tval[i] = "Launch >";
+			}
+			drawSettingsRows240(s, x, y, w, tlbl, tval, cfg->tool_count, cfg->idx, &cfg->sel_anim, th);
+		} else {
+			drawVWF(s, "No Tools installed", x + 64, y + 58, th->muted, 1);
+		}
 	}
 }
 
@@ -1533,6 +1949,42 @@ void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
 	if (bg_snap) SDL_FreeSurface(bg_snap);
 }
 
+// ---------------------------------------------------------------------------
+// Two-Stage Shrink-to-Home: Instant GBA/CRT Power-Off Collapse (~180ms)
+// ---------------------------------------------------------------------------
+void BrickedUI_playPowerOffCollapse(SDL_Surface* target, SDL_Surface* game_frame) {
+	if (!target || !gba_fb) return;
+	BrickedUI_playSFX(BRICKED_SFX_SHRINK);
+	for (int f = 1; f <= 11; f++) {
+		fillRect(gba_fb, 0, 0, 240, 160, 0x090B0E);
+		if (f <= 7) {
+			float t = (float)f / 7.0f;
+			float ease = t * t;
+			int rh = (int)(160.0f * (1.0f - ease));
+			if (rh < 2) rh = 2;
+			int ry = (160 - rh) / 2;
+			if (game_frame && rh > 4) {
+				SDL_Rect dst = { 0, ry, 240, rh };
+				SDL_BlitScaled(game_frame, NULL, gba_fb, &dst);
+			}
+			// Bright white-green phosphor flash as scanline collapses
+			blendRect(gba_fb, 0, ry, 240, rh, 0xD8FFF0, (uint8_t)(ease * 220.0f));
+		} else {
+			float t = (float)(f - 7) / 4.0f;
+			int rw = (int)(240.0f * (1.0f - t));
+			if (rw < 4) rw = 4;
+			int rx = (240 - rw) / 2;
+			fillRect(gba_fb, rx, 79, rw, 2, (f < 10) ? 0xFFFFFF : 0x42D88A);
+		}
+		present240x160(target);
+		GFX_flip(target);
+		SDL_Delay(14);
+	}
+	fillRect(gba_fb, 0, 0, 240, 160, 0x090B0E);
+	present240x160(target);
+	GFX_flip(target);
+}
+
 void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
                               BrickedViewMode view_mode, int expanding) {
 	if (!target || !gba_fb || !paused_shot) return;
@@ -1568,8 +2020,29 @@ void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
 		GFX_flip(target);
 		SDL_Delay(12);
 	}
+	// Cohesive 120ms backlight wake-up luminance ramp when resuming a paused game
+	if (expanding) {
+		for (int w = 1; w <= 6; w++) {
+			SDL_Rect full = { 0, 0, 240, 160 };
+			SDL_BlitScaled(paused_shot, NULL, gba_fb, &full);
+			uint8_t dark = (uint8_t)(160 - w * 26);
+			if (dark > 0) blendRect(gba_fb, 0, 0, 240, 160, 0x0A0E12, dark);
+			present240x160(target);
+			GFX_flip(target);
+			SDL_Delay(16);
+		}
+	}
 	if (bg_snap) SDL_FreeSurface(bg_snap);
 	if (!expanding) spawnSparks((float)(dx + dw / 2), (float)(dy + dh / 2), th->accent, 8);
+}
+
+static uint32_t statusTagColor(BrickedStatusTag tag) {
+	switch (tag) {
+		case BRICKED_STATUS_PLAYING: return 0x22A062;
+		case BRICKED_STATUS_BEATEN:  return 0xD89818;
+		case BRICKED_STATUS_BACKLOG: return 0x4A6FA5;
+		default: return 0x565E6A;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1655,16 +2128,29 @@ void BrickedUI_renderHome(SDL_Surface* target,
 				}
 			}
 
+			char sub_buf[72];
+			if (cur->is_dir) {
+				snprintf(sub_buf, sizeof(sub_buf), "Folder * Press A to Open");
+			} else {
+				BrickedStatusTag st = BrickedUI_getStatusTag(cur->path);
+				const char* slbl = BrickedUI_statusTagLabel(st);
+				uint32_t pt = BrickedUI_getPlaytime(cur->path);
+				char pt_s[20] = "";
+				if (pt > 0) BrickedUI_formatPlaytime(pt, pt_s, sizeof(pt_s));
+				if (slbl && pt_s[0]) snprintf(sub_buf, sizeof(sub_buf), "%s * %s * FN2:Tag", slbl, pt_s);
+				else if (slbl) snprintf(sub_buf, sizeof(sub_buf), "%s * FN1:Fav * FN2:Tag", slbl);
+				else if (pt_s[0]) snprintf(sub_buf, sizeof(sub_buf), "%s * FN1:Fav * FN2:Tag", pt_s);
+				else snprintf(sub_buf, sizeof(sub_buf), "FN1:Fav * FN2:Tag * X:%s", cart_mode ? "Box" : "Cart");
+			}
+
 			if (paused_shot) {
 				drawVWFClipped(gba_fb, cur->title, 8, 114, 170, th->ink, 1);
-				const char* sub = cur->is_dir ? "Folder * A: Open" : (cart_mode ? "Cart * X: Box * FN1: Fav" : "Box * X: Cart * FN1: Fav");
-				drawVWFClipped(gba_fb, sub, 8, 126, 170, th->muted, 0);
+				drawVWFClipped(gba_fb, sub_buf, 8, 126, 170, th->muted, 0);
 				int dc = total > 12 ? 12 : total, da = total > 12 ? (selected * 12) / total : selected;
 				for (int i = 0; i < dc; i++) fillRect(gba_fb, 8 + i * 8, 138, i == da ? 6 : 3, 2, i == da ? mood : th->barLine);
 			} else {
 				drawDisplayTitle(gba_fb, cur->title, 120, 114, 0xFFFFFF, th->ink, mood);
-				const char* sub = cur->is_dir ? "Folder * Press A to Open" : (cart_mode ? "Cartridge * X: Box * FN1: Fav" : "Box Art * X: Cart * FN1: Fav");
-				drawVWF(gba_fb, sub, (240 - measureVWF(sub, 0)) / 2, 127, th->muted, 0);
+				drawVWF(gba_fb, sub_buf, (240 - measureVWF(sub_buf, 0)) / 2, 127, th->muted, 0);
 				int dc = total > 12 ? 12 : total, da = total > 12 ? (selected * 12) / total : selected;
 				int span = dc * 8 - 3, dx0 = (240 - span) / 2;
 				for (int i = 0; i < dc; i++) fillRect(gba_fb, dx0 + i * 8, 138, i == da ? 6 : 3, 2, i == da ? mood : th->barLine);
@@ -1695,7 +2181,6 @@ void BrickedUI_renderHome(SDL_Surface* target,
 		drawTopBar(gba_fb, tab_names, tab_count, active_tab, selected, total, mood, battery_pct, 0);
 
 		if (total > 0 && items) {
-			// Smooth spring-scrolled camera window around list_pos
 			float cam = list_pos - 2.0f;
 			if (cam < 0.0f) cam = 0.0f;
 			if (total > 5 && cam > (float)(total - 5)) cam = (float)(total - 5);
@@ -1708,13 +2193,16 @@ void BrickedUI_renderHome(SDL_Surface* target,
 			for (int i = i0; i < i1; i++) {
 				int active = (i == selected);
 				float rel = (float)i - cam;
-				// Active row expands to 26px; rows below shift +7px
 				int extra = (i > selected) ? 7 : 0;
 				int ry = 20 + (int)(rel * 21.0f) + extra;
 				if (ry < 12 || ry > 142) continue;
 
 				uint32_t iSh = 0x464A52, iLp = 0x626874, iMd = pickGameMood(items[i].title, NULL, &iSh, &iLp);
 				int isFav = (!items[i].is_dir && BrickedUI_isFavorite(items[i].path));
+				BrickedStatusTag st = items[i].is_dir ? BRICKED_STATUS_NONE : BrickedUI_getStatusTag(items[i].path);
+				const char* slbl = BrickedUI_statusTagLabel(st);
+				uint32_t pt = items[i].is_dir ? 0 : BrickedUI_getPlaytime(items[i].path);
+
 				if (active) {
 					pxNotchedRect(gba_fb, 6, ry + 2, 134, 26, th->shadow);
 					drawSculptedFrame(gba_fb, 5, ry, 134, 26, iMd, 0xFFFFFF, 0xFFFFFF, 0xC4CCD6);
@@ -1724,19 +2212,34 @@ void BrickedUI_renderHome(SDL_Surface* target,
 					fillRect(gba_fb, ax + 2, ry + 8, 1, 3, iMd); fillRect(gba_fb, ax + 3, ry + 9, 1, 1, iMd);
 					drawMiniCartIcon(gba_fb, 18, ry + 5, iSh, iLp, 1);
 					drawVWFClipped(gba_fb, items[i].title, 30, ry + 4, isFav ? 92 : 98, th->ink, 1);
-					drawVWFClipped(gba_fb, items[i].is_dir ? "Folder" : "Game Boy Advance", 30, ry + 15, 96, th->muted, 0);
+
+					// Second line: Status Pill + Playtime (or Folder / GBA)
+					int sx = 30;
+					if (slbl) {
+						int sw = measureVWF(slbl, 0) + 6;
+						pxNotchedRect(gba_fb, sx, ry + 14, sw, 9, statusTagColor(st));
+						drawVWF(gba_fb, slbl, sx + 3, ry + 15, 0xFFFFFF, 0);
+						sx += sw + 4;
+					}
+					if (pt > 0) {
+						char pt_s[20]; BrickedUI_formatPlaytime(pt, pt_s, sizeof(pt_s));
+						drawVWFClipped(gba_fb, pt_s, sx, ry + 15, 132 - sx, th->muted, 0);
+					} else if (!slbl) {
+						drawVWFClipped(gba_fb, items[i].is_dir ? "Folder" : "Game Boy Advance", sx, ry + 15, 96, th->muted, 0);
+					}
 					if (isFav) drawStarIcon(gba_fb, 128, ry + 4, 0xF5B818);
 					else fillRect(gba_fb, 131, ry + 5, 4, 4, th->accent);
 				} else {
 					pxNotchedRect(gba_fb, 6, ry, 132, 18, th->floor);
 					fillRect(gba_fb, 8, ry, 128, 1, 0xFFFFFF);
 					drawMiniCartIcon(gba_fb, 10, ry + 5, iSh, iLp, 0);
-					drawVWFClipped(gba_fb, items[i].title, 23, ry + 6, isFav ? 100 : 108, th->ink, 0);
+					int right_pad = (isFav ? 10 : 0) + (slbl ? 6 : 0);
+					drawVWFClipped(gba_fb, items[i].title, 23, ry + 6, 110 - right_pad, th->ink, 0);
+					if (slbl) fillRect(gba_fb, isFav ? 121 : 129, ry + 7, 4, 4, statusTagColor(st));
 					if (isFav) drawStarIcon(gba_fb, 127, ry + 5, 0xF5B818);
 				}
 			}
 
-			// Re-mask top/bottom bar edges cleanly over scrolling list
 			drawTopBar(gba_fb, tab_names, tab_count, active_tab, selected, total, mood, battery_pct, 0);
 
 			// Smooth scrollbar
@@ -1755,11 +2258,19 @@ void BrickedUI_renderHome(SDL_Surface* target,
 			} else {
 				drawGameMedia240(gba_fb, 194, 55, 66 + pop, cur, 1, cart_mode, mood, shellCol, lipCol);
 				drawSculptedFrame(gba_fb, 153, 94, 82, 48, th->ink, 0xF2F5F8, 0xFFFFFF, 0xB8C0CA);
-				drawVWF(gba_fb, "VIEW", 158, 98, th->muted, 1);
-				drawVWF(gba_fb, cart_mode ? "CART" : "BOX", 204, 98, th->ink, 1);
+				BrickedStatusTag cst = (cur && !cur->is_dir) ? BrickedUI_getStatusTag(cur->path) : BRICKED_STATUS_NONE;
+				const char* clbl = BrickedUI_statusTagLabel(cst);
+				drawVWF(gba_fb, "TAG", 158, 98, th->muted, 1);
+				drawVWF(gba_fb, clbl ? clbl : "FN2", 184, 98, clbl ? statusTagColor(cst) : th->ink, 1);
 				drawVWF(gba_fb, "FAV", 158, 110, th->muted, 0);
 				drawVWF(gba_fb, (cur && !cur->is_dir && BrickedUI_isFavorite(cur->path)) ? "YES" : "FN1", 200, 110, mood, 1);
-				drawVWFClipped(gba_fb, "MENU: Settings", 158, 126, 72, th->muted, 0);
+				// Subtle library tally on bottom of info card
+				char tally[28];
+				int np = BrickedUI_getStatusCount(BRICKED_STATUS_PLAYING);
+				int nb = BrickedUI_getStatusCount(BRICKED_STATUS_BEATEN);
+				if (np > 0 || nb > 0) snprintf(tally, sizeof(tally), "%dP * %d Beaten", np, nb);
+				else snprintf(tally, sizeof(tally), "MENU: Settings");
+				drawVWFClipped(gba_fb, tally, 158, 126, 72, th->muted, 0);
 			}
 		} else {
 			drawVWF(gba_fb, "No items yet", 34, 76, th->muted, 1);
@@ -1787,7 +2298,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
 			drawBottomBar(gba_fb, ck, cl, 4, mood, 0);
 		}
 	} else if (slots_open && cur) {
-		drawSaveStateSheet240(gba_fb, slot_emu, slot_rom_file, cur->title, slot_idx, mood);
+		drawSaveStateSheet240(gba_fb, slot_emu, slot_rom_file, cur->path, cur->title, slot_idx, 0, mood);
 		const char* sk[] = { "A", "B" };
 		const char* sl[] = { "Load Slot", "Close" };
 		drawBottomBar(gba_fb, sk, sl, 2, mood, 0);
@@ -1802,6 +2313,41 @@ void BrickedUI_renderHome(SDL_Surface* target,
 	}
 
 	drawHudOverlay240(gba_fb);
+	drawToastOverlay240(gba_fb);
+	present240x160(target);
+}
+
+// ---------------------------------------------------------------------------
+// Standalone 2x4 Visual Save States Grid (usable in-game for Save & Load!)
+// ---------------------------------------------------------------------------
+void BrickedUI_renderSaveGrid(SDL_Surface* target,
+                              SDL_Surface* bg_frame,
+                              const char* emu_name,
+                              const char* rom_file,
+                              const char* rom_path,
+                              const char* title,
+                              int slot_idx,
+                              int is_save_mode) {
+	if (!target) return;
+	if (!gba_fb) gba_fb = SDL_CreateRGBSurfaceWithFormat(0, 240, 160, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!gba_fb) return;
+	anim_tick++;
+
+	uint32_t moodLight = 0xBCECD2;
+	uint32_t mood = pickGameMood(title, &moodLight, NULL, NULL);
+	if (bg_frame) {
+		SDL_Rect full = { 0, 0, 240, 160 };
+		SDL_BlitScaled(bg_frame, NULL, gba_fb, &full);
+		blendRect(gba_fb, 0, 0, 240, 160, 0x0E1116, 160);
+	} else {
+		drawHardwareBg(gba_fb, mood, moodLight, 0);
+	}
+	drawSaveStateSheet240(gba_fb, emu_name, rom_file, rom_path, title, slot_idx, is_save_mode, mood);
+	const char* sk[] = { "A", "B" };
+	const char* sl[] = { is_save_mode ? "Save Slot" : "Load Slot", "Back" };
+	drawBottomBar(gba_fb, sk, sl, 2, mood, 0);
+	drawHudOverlay240(gba_fb);
+	drawToastOverlay240(gba_fb);
 	present240x160(target);
 }
 
@@ -1885,11 +2431,12 @@ void BrickedUI_renderPauseMenu(SDL_Surface* target,
 	const char* pl[] = { "Confirm", "Slot", "Resume" };
 	drawBottomBar(gba_fb, pk, pl, 3, mood, 0);
 	drawHudOverlay240(gba_fb);
+	drawToastOverlay240(gba_fb);
 	present240x160(target);
 }
 
 // ---------------------------------------------------------------------------
-// 240x160 Hammer Metal In-Game Options Submenu Renderer (replaces stock pills)
+// 240x160 Hammer Metal In-Game Options Submenu Renderer (Visual + Animated!)
 // ---------------------------------------------------------------------------
 void BrickedUI_renderOptionsList(SDL_Surface* target,
                                  const char* title,
@@ -1925,23 +2472,32 @@ void BrickedUI_renderOptionsList(SDL_Surface* target,
 	if (count > max_vis && win > count - max_vis) win = count - max_vis;
 	if (win < 0) win = 0;
 
+	float target_vis = (float)(selected - win);
+	if (fabsf(target_vis - opts_sel_anim) > 3.5f) opts_sel_anim = target_vis;
+	opts_sel_anim += (target_vis - opts_sel_anim) * 0.42f;
+	if (fabsf(target_vis - opts_sel_anim) < 0.02f) opts_sel_anim = target_vis;
+
 	for (int k = 0; k < max_vis && (win + k) < count; k++) {
 		int i = win + k;
 		int ry = y + 20 + k * 18;
 		int sel = (i == selected);
 		pxNotchedRect(gba_fb, x + 6, ry, w - 12, 15, sel ? mood : th->floor);
 		if (!sel) fillRect(gba_fb, x + 8, ry, w - 16, 1, 0xFFFFFF);
+		else fillRect(gba_fb, x + 7, ry + 2, 2, 11, 0xFFFFFF);
 
 		const char* val = (await_input && sel) ? "PRESS KEY..." : (values ? values[i] : NULL);
 		int vw = val ? measureVWF(val, 1) : 0;
-		int max_nw = w - 24 - (vw > 0 ? (vw + 14) : 0);
-		if (max_nw < 60) max_nw = 60;
-		drawVWFClipped(gba_fb, (names && names[i]) ? names[i] : "", x + 11, ry + 4, max_nw, sel ? 0xFFFFFF : th->ink, sel);
+		int max_nw = w - 28 - (vw > 0 ? (vw + 16) : 0);
+		if (max_nw < 64) max_nw = 64;
+		drawVWFClipped(gba_fb, (names && names[i]) ? names[i] : "", x + 12, ry + 4, max_nw, sel ? 0xFFFFFF : th->ink, sel);
 
 		if (val && val[0]) {
-			uint32_t pill_bg = (await_input && sel) ? 0xE86820 : (sel ? 0x1C2026 : 0x282C34);
-			pxNotchedRect(gba_fb, x + w - vw - 18, ry + 2, vw + 10, 11, pill_bg);
-			drawVWF(gba_fb, val, x + w - vw - 13, ry + 4, 0xFFFFFF, 1);
+			if (await_input && sel) {
+				pxNotchedRect(gba_fb, x + w - vw - 18, ry + 2, vw + 10, 11, 0xE86820);
+				drawVWF(gba_fb, val, x + w - vw - 13, ry + 4, 0xFFFFFF, 1);
+			} else {
+				drawVisualValue240(gba_fb, x + w - 10, ry + 2, val, sel, th);
+			}
 		}
 	}
 
@@ -1954,6 +2510,7 @@ void BrickedUI_renderOptionsList(SDL_Surface* target,
 	const char* ol[] = { "Select", "Change", "Back" };
 	drawBottomBar(gba_fb, ok, ol, 3, mood, 0);
 	drawHudOverlay240(gba_fb);
+	drawToastOverlay240(gba_fb);
 	present240x160(target);
 }
 
@@ -1976,7 +2533,6 @@ void BrickedUI_renderMessageBox(SDL_Surface* target,
 	fillRect(gba_fb, x + 2, y + 2, w - 4, 14, mood);
 	drawVWFClipped(gba_fb, (title && title[0]) ? title : "BrickedUI", x + 8, y + 5, w - 16, 0xFFFFFF, 1);
 
-	// Word-wrap message cleanly into up to 6 lines
 	const char* p = message ? message : "";
 	int ly = y + 23;
 	int maxW = w - 18;
@@ -2013,4 +2569,79 @@ void BrickedUI_renderMessageBox(SDL_Surface* target,
 	drawBottomBar(gba_fb, mk, ml, 1, mood, 0);
 	drawHudOverlay240(gba_fb);
 	present240x160(target);
+}
+
+// ---------------------------------------------------------------------------
+// 2.5-Second Power Hold Modal (Sleep / Restart / Shutdown)
+// ---------------------------------------------------------------------------
+void BrickedUI_renderPowerModal(SDL_Surface* target, int selected) {
+	if (!target) return;
+	if (!gba_fb) gba_fb = SDL_CreateRGBSurfaceWithFormat(0, 240, 160, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!gba_fb) return;
+
+	const BrickedTheme* th = &THEMES[cur_theme];
+	fillRect(gba_fb, 0, 0, 240, 160, 0x0E1116);
+	int x = 22, y = 26, w = 196, h = 98;
+	pxNotchedRect(gba_fb, x + 2, y + 2, w, h, 0x06080A);
+	drawSculptedFrame(gba_fb, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
+	fillRect(gba_fb, x + 2, y + 2, w - 4, 15, th->ink);
+	drawVWF(gba_fb, "Power Options", x + 8, y + 6, 0xFFFFFF, 1);
+
+	const char* opts[3] = { "Sleep", "Restart", "Shutdown" };
+	const char* subs[3] = { "Deep Sleep", "Reboot System", "Power Off" };
+	const uint32_t cols[3] = { 0x22A062, 0xD88A18, 0xCC2830 };
+
+	for (int i = 0; i < 3; i++) {
+		int ry = y + 23 + i * 23;
+		int sel = (i == selected);
+		pxNotchedRect(gba_fb, x + 8, ry, w - 16, 19, sel ? cols[i] : th->floor);
+		if (!sel) fillRect(gba_fb, x + 10, ry, w - 20, 1, 0xFFFFFF);
+		fillRect(gba_fb, x + 12, ry + 5, 5, 9, sel ? 0xFFFFFF : cols[i]);
+		drawVWF(gba_fb, opts[i], x + 22, ry + 6, sel ? 0xFFFFFF : th->ink, 1);
+		int sw = measureVWF(subs[i], 0);
+		drawVWF(gba_fb, subs[i], x + w - sw - 14, ry + 6, sel ? 0xF0FFF8 : th->muted, 0);
+	}
+
+	const char* pk[] = { "A", "B" };
+	const char* pl[] = { "Confirm", "Cancel" };
+	drawBottomBar(gba_fb, pk, pl, 2, th->accent, 0);
+	present240x160(target);
+}
+
+// ---------------------------------------------------------------------------
+// Live Gameplay Layer-5 Hammer Metal HUD (Volume / Brightness / Micro-Toast)
+// ---------------------------------------------------------------------------
+int BrickedUI_renderLiveOverlayLayer(int layer, int show_setting, int brightness, int volume) {
+	uint32_t now = SDL_GetTicks();
+	int has_hud = (show_setting == 1 || show_setting == 2);
+	int has_toast = (toast_msg[0] && toast_until_ms != 0 && now < toast_until_ms);
+	if (!has_toast && toast_until_ms != 0) {
+		toast_until_ms = 0;
+		toast_msg[0] = '\0';
+	}
+	if (!has_hud && !has_toast) {
+		if (live_hud_active) {
+			GFX_clearLayers(layer);
+			live_hud_active = 0;
+		}
+		return 0;
+	}
+
+	if (!live_hud_surf) {
+		live_hud_surf = SDL_CreateRGBSurfaceWithFormat(0, 240, 64, 32, SDL_PIXELFORMAT_ARGB8888);
+	}
+	if (!live_hud_surf) return 0;
+
+	// Clear to fully transparent (alpha=0)
+	SDL_FillRect(live_hud_surf, NULL, SDL_MapRGBA(live_hud_surf->format, 0, 0, 0, 0));
+
+	BrickedUI_setHud(show_setting, brightness, volume);
+	if (has_hud) drawHudOverlay240(live_hud_surf);
+	if (has_toast) drawToastOverlay240(live_hud_surf);
+
+	// Blit cleanly at 4x integer scale inside the 1024x768 GBA viewport (x=32, y=64, w=960, h=256)
+	GFX_clearLayers(layer);
+	GFX_drawOnLayer(live_hud_surf, 32, 64, 960, 256, 1.0f, 0, layer);
+	live_hud_active = 1;
+	return 1;
 }

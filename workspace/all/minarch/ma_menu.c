@@ -331,196 +331,34 @@ static void ach_sort_achievements(const rc_client_achievement_t** achievements, 
 }
 
 static int OptionAchievements_showDetail(MenuList* list, int i) {
-	if (!ach_menu_achievements || i < 0 || i >= ach_menu_count) {
-		return MENU_CALLBACK_NOP;
-	}
-	
+	(void)list;
+	if (!ach_menu_achievements || i < 0 || i >= ach_menu_count) return MENU_CALLBACK_NOP;
 	const rc_client_achievement_t* ach = ach_menu_achievements[i];
-	if (!ach || !ach->title) {
-		return MENU_CALLBACK_NOP;
-	}
-	
-	GFX_setMode(MODE_MAIN);
-	int dirty = 1;
-	int show_detail = 1;
-	
+	if (!ach || !ach->title) return MENU_CALLBACK_NOP;
+	int dirty = 1, show_detail = 1;
 	while (show_detail) {
 		GFX_startFrame();
 		PAD_poll();
-		
-		// Check for input
-		if (PAD_justPressed(BTN_B)) {
-			show_detail = 0;
-		} else if (PAD_justPressed(BTN_X)) {
-			// Toggle mute for this achievement
-			RA_toggleAchievementMute(ach->id);
-			dirty = 1;
-		} else if (PAD_justPressed(BTN_LEFT) || PAD_justRepeated(BTN_LEFT)) {
-			// Navigate to previous achievement (with wrap-around)
-			i = (i - 1 + ach_menu_count) % ach_menu_count;
-			ach = ach_menu_achievements[i];
-			dirty = 1;
-		} else if (PAD_justPressed(BTN_RIGHT) || PAD_justRepeated(BTN_RIGHT)) {
-			// Navigate to next achievement (with wrap-around)
-			i = (i + 1) % ach_menu_count;
-			ach = ach_menu_achievements[i];
-			dirty = 1;
-		}
-		
+		if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_A)) show_detail = 0;
+		else if (PAD_justPressed(BTN_X)) { RA_toggleAchievementMute(ach->id); dirty = 1; }
+		else if (PAD_justRepeated(BTN_LEFT)) { i = (i - 1 + ach_menu_count) % ach_menu_count; ach = ach_menu_achievements[i]; dirty = 1; }
+		else if (PAD_justRepeated(BTN_RIGHT)) { i = (i + 1) % ach_menu_count; ach = ach_menu_achievements[i]; dirty = 1; }
 		PWR_update(&dirty, NULL, Menu_beforeSleep, Menu_afterSleep);
-		
 		if (dirty) {
-			bool is_muted = RA_isAchievementMuted(ach->id);
-			bool is_offline_pending = RA_isAchievementOfflinePending(ach->id);
-			
-			GFX_clear(screen);
-			
-			// Layout: badge icon centered at top, then title, then details
-			int badge_size = SCALE1(64);  // 64px badge
-			int content_y = SCALE1(PADDING) + SCALE1(6);  // Extra padding above icon
-			int center_x = screen->w / 2;
-			
-			// Badge icon centered at top
-			SDL_Surface* badge = RA_Badges_get(ach->badge_name, !ach->unlocked);
-			if (badge) {
-				SDL_Rect badge_src = {0, 0, badge->w, badge->h};
-				SDL_Rect badge_dst = {
-					center_x - badge_size / 2,
-					content_y,
-					badge_size, badge_size
-				};
-				SDL_BlitScaled(badge, &badge_src, screen, &badge_dst);
-				content_y += badge_size + SCALE1(6);
-			}
-			
-			// Title centered - wrap to max 2 lines with ellipsis if needed
-			int max_text_width = screen->w - SCALE1(PADDING * 2);
-			content_y = GFX_blitWrappedText(font.medium, ach->title, max_text_width, 2, COLOR_WHITE, screen, content_y);
-			content_y += SCALE1(2);  // Spacing after title
-			
-			// Description - unlimited lines
-			content_y = GFX_blitWrappedText(font.small, ach->description, max_text_width, 0, COLOR_WHITE, screen, content_y);
-			content_y += SCALE1(4);  // Spacing after description
-			
-			// Points (singular/plural) - use tiny font like other metadata
-			char points_str[32];
-			if (ach->points == 1) {
-				snprintf(points_str, sizeof(points_str), "1 point");
-			} else {
-				snprintf(points_str, sizeof(points_str), "%u points", ach->points);
-			}
-			SDL_Surface* points_text = TTF_RenderUTF8_Blended(font.tiny, points_str, COLOR_LIGHT_TEXT);
-			SDL_BlitSurface(points_text, NULL, screen, &(SDL_Rect){
-				center_x - points_text->w / 2, content_y
-			});
-			content_y += points_text->h + SCALE1(2);
-			SDL_FreeSurface(points_text);
-			
-			// Unlock time or progress (smaller font, gray)
-			if (ach->unlocked && ach->unlock_time > 0) {
-				struct tm* tm_info = localtime(&ach->unlock_time);
-				char time_buf[64];
-				strftime(time_buf, sizeof(time_buf), "Unlocked %B %d %Y, %I:%M%p", tm_info);
-				SDL_Surface* time_text = TTF_RenderUTF8_Blended(font.tiny, time_buf, COLOR_LIGHT_TEXT);
-				SDL_BlitSurface(time_text, NULL, screen, &(SDL_Rect){
-					center_x - time_text->w / 2, content_y
-				});
-				content_y += time_text->h + SCALE1(2);
-				SDL_FreeSurface(time_text);
-			} else if (ach->measured_progress[0]) {
-				char progress_buf[64];
-				snprintf(progress_buf, sizeof(progress_buf), "Progress: %s", ach->measured_progress);
-				SDL_Surface* progress_text = TTF_RenderUTF8_Blended(font.tiny, progress_buf, COLOR_LIGHT_TEXT);
-				SDL_BlitSurface(progress_text, NULL, screen, &(SDL_Rect){
-					center_x - progress_text->w / 2, content_y
-				});
-				content_y += progress_text->h + SCALE1(2);
-				SDL_FreeSurface(progress_text);
-			}
-			
-			// Offline pending indicator
-			if (is_offline_pending) {
-				SDL_Surface* offline_text = TTF_RenderUTF8_Blended(font.tiny, "Unlocked offline - pending sync", COLOR_LIGHT_TEXT);
-				int wifi_size = SCALE1(12);
-				int total_w = wifi_size + SCALE1(4) + offline_text->w;
-				int icon_x = center_x - total_w / 2;
-				int text_x = icon_x + wifi_size + SCALE1(4);
-				int wifi_y = content_y + (offline_text->h - wifi_size) / 2;
-				GFX_blitAssetColor(ASSET_WIFI_OFF, NULL, screen,
-				                   &(SDL_Rect){icon_x, wifi_y}, 0xCCCCCC);
-				SDL_BlitSurface(offline_text, NULL, screen, &(SDL_Rect){
-					text_x, content_y
-				});
-				content_y += offline_text->h + SCALE1(2);
-				SDL_FreeSurface(offline_text);
-			}
-			
-			// Unlock rate/rarity (smaller font, gray)
-			if (ach->rarity > 0) {
-				char rarity_buf[32];
-				snprintf(rarity_buf, sizeof(rarity_buf), "%.2f%% unlock rate", ach->rarity);
-				SDL_Surface* rarity_text = TTF_RenderUTF8_Blended(font.tiny, rarity_buf, COLOR_LIGHT_TEXT);
-				SDL_BlitSurface(rarity_text, NULL, screen, &(SDL_Rect){
-					center_x - rarity_text->w / 2, content_y
-				});
-				content_y += rarity_text->h + SCALE1(2);
-				SDL_FreeSurface(rarity_text);
-			}
-			
-			// Type tag
-			const char* type_str = NULL;
-			switch (ach->type) {
-				case RC_CLIENT_ACHIEVEMENT_TYPE_MISSABLE:
-					type_str = "[Missable]";
-					break;
-				case RC_CLIENT_ACHIEVEMENT_TYPE_PROGRESSION:
-					type_str = "[Progression]";
-					break;
-				case RC_CLIENT_ACHIEVEMENT_TYPE_WIN:
-					type_str = "[Win Condition]";
-					break;
-				default:
-					break;
-			}
-			if (type_str) {
-				SDL_Surface* type_text = TTF_RenderUTF8_Blended(font.tiny, type_str, COLOR_LIGHT_TEXT);
-				SDL_BlitSurface(type_text, NULL, screen, &(SDL_Rect){
-					center_x - type_text->w / 2, content_y
-				});
-				content_y += type_text->h + SCALE1(2);
-				SDL_FreeSurface(type_text);
-			}
-			
-			// Muted status below other info with gap before title
-			if (is_muted) {
-				SDL_Surface* mute_text = TTF_RenderUTF8_Blended(font.tiny, "Muted - progress notifications silenced", COLOR_LIGHT_TEXT);
-				int mute_icon_w = SCALE1(10);
-				int mute_icon_h = SCALE1(12);
-				int total_w = mute_icon_w + SCALE1(4) + mute_text->w;
-				int icon_x = center_x - total_w / 2;
-				int text_x = icon_x + mute_icon_w + SCALE1(4);
-				int icon_y = content_y + SCALE1(4) + (mute_text->h - mute_icon_h) / 2;
-				SDL_Rect mute_src = {0, SCALE1(4), SCALE1(10), SCALE1(12)};
-				GFX_blitAssetColor(ASSET_VOLUME_MUTE, &mute_src, screen,
-				                   &(SDL_Rect){icon_x, icon_y}, 0xCCCCCC);
-				SDL_BlitSurface(mute_text, NULL, screen, &(SDL_Rect){
-					text_x, content_y + SCALE1(4)
-				});
-				SDL_FreeSurface(mute_text);
-			}
-			
-			// Button hints - update based on current mute state
-			char* hints[] = {"X", is_muted ? "UNMUTE" : "MUTE", "B", "BACK", NULL};
-			GFX_blitButtonGroup(hints, 0, screen, 1);
+			char body[256];
+			snprintf(body, sizeof(body), "%s\n\n%u pts * %s%s",
+			         ach->description ? ach->description : "",
+			         ach->points,
+			         ach->unlocked ? "Unlocked" : "Locked",
+			         RA_isAchievementMuted(ach->id) ? " (Muted)" : "");
+			BrickedUI_renderMessageBox(screen, ach->title, body, "B", "Back");
 			GFX_flip(screen);
 			dirty = 0;
+		} else {
+			GFX_delay();
 		}
-		
 		hdmimon();
 	}
-	
-	GFX_setMode(MODE_MENU);
-	// Return the current index so caller can update selection
 	return i;
 }
 
@@ -738,201 +576,32 @@ static int OptionAchievements_openMenu(MenuList* list, int i) {
 		}
 
 		if (dirty) {
-			end = MIN(start + max_visible, filtered_count);
-			
-			GFX_clear(screen);
-			GFX_blitHardwareGroup(screen, 0);
-
-			// Layout constants matching MENU_FIXED style
-			int mw = screen->w - SCALE1(PADDING * 2);
-			int ox = SCALE1(PADDING);
-			int row_height = SCALE1(BUTTON_SIZE);
-			int selected_row = selected - start;
-			int opt_pad = SCALE1(8);  // Local option padding since OPTION_PADDING defined later
-
-			// Status text at top, aligned with hardware pill (not part of centered content)
-			char status_text[64];
-			snprintf(status_text, sizeof(status_text), "%u/%u unlocked", unlocked, total);
-			SDL_Surface* status_surface = TTF_RenderUTF8_Blended(font.tiny, status_text, COLOR_WHITE);
-			SDL_BlitSurface(status_surface, NULL, screen, &(SDL_Rect){
-				(screen->w - status_surface->w) / 2,
-				SCALE1(PADDING) + (SCALE1(PILL_SIZE) - status_surface->h) / 2  // Vertically centered with pill
-			});
-			SDL_FreeSurface(status_surface);
-
-			// Calculate vertical centering for list only
-			int top_margin = SCALE1(PADDING + PILL_SIZE);  // Below hardware pill / status text
-			int bottom_margin = SCALE1(PADDING + PILL_SIZE);  // Above button hints
-			int available_height = screen->h - top_margin - bottom_margin;
-			
-			// Content: just the visible rows
-			int visible_rows = MIN(end - start, filtered_count);
-			int list_height = visible_rows * row_height;
-			
-			// Center list vertically in available space
-			int oy = top_margin + (available_height - list_height) / 2;
-
-			// Draw achievement list rows
-			for (int j = start, row = 0; j < end && j < filtered_count; j++, row++) {
+			const char* ach_names[256];
+			const char* ach_vals[256];
+			char ach_val_buf[256][24];
+			int ach_n = (filtered_count < 256) ? filtered_count : 256;
+			for (int j = 0; j < ach_n; j++) {
 				const rc_client_achievement_t* ach = filtered[j];
-				bool is_muted = RA_isAchievementMuted(ach->id);
-				bool is_offline_pending = RA_isAchievementOfflinePending(ach->id);
-				bool is_challenge = ach->bucket == RC_CLIENT_ACHIEVEMENT_BUCKET_ACTIVE_CHALLENGE;
-				bool is_selected = (row == selected_row);
-				SDL_Color text_color = COLOR_WHITE;
-
-				if (is_selected) {
-					// Gray pill background for full row width (like MENU_FIXED selected)
-					GFX_blitPillLight(ASSET_BUTTON, screen, &(SDL_Rect){
-						ox, oy + SCALE1(row * BUTTON_SIZE), mw, row_height
-					});
-				}
-
-				// Draw ">" on the right side (always white)
-				SDL_Surface* arrow = TTF_RenderUTF8_Blended(font.small, ">", COLOR_WHITE);
-				SDL_BlitSurface(arrow, NULL, screen, &(SDL_Rect){
-					ox + mw - arrow->w - opt_pad,
-					oy + SCALE1((row * BUTTON_SIZE) + 3)
-				});
-				SDL_FreeSurface(arrow);
-
-				if (is_selected) {
-					// White pill for the text area with icon (like MENU_FIXED selected text pill)
-					// Calculate width needed for: badge + spacing + [mute icon] + [wifi icon] + title + padding
-					int badge_display_size = SCALE1(BUTTON_SIZE - 4);  // Badge sized to fit in row
-					int title_width = 0;
-					TTF_SizeUTF8(font.small, ach->title, &title_width, NULL);
-					int mute_width = 0;
-					if (is_muted) {
-						mute_width = SCALE1(10) + SCALE1(4);  // volume-mute icon + gap
-					}
-					int offline_width = 0;
-					if (is_offline_pending) {
-						offline_width = SCALE1(12) + SCALE1(4);  // wifi-off icon + gap
-					}
-					int challenge_width = 0;
-					if (is_challenge) {
-						challenge_width = SCALE1(10) + SCALE1(4);  // trophy icon + gap
-					}
-					int pill_width = opt_pad + badge_display_size + SCALE1(6) + mute_width + offline_width + challenge_width + title_width + opt_pad;
-					
-					GFX_blitPillDark(ASSET_BUTTON, screen, &(SDL_Rect){
-						ox, oy + SCALE1(row * BUTTON_SIZE), pill_width, row_height
-					});
-					text_color = uintToColour(THEME_COLOR5_255);
-
-					// Badge icon inside the white pill
-					SDL_Surface* badge = RA_Badges_get(ach->badge_name, !ach->unlocked);
-					if (badge) {
-						SDL_Rect badge_src = {0, 0, badge->w, badge->h};
-						SDL_Rect badge_dst = {
-							ox + opt_pad,
-							oy + SCALE1(row * BUTTON_SIZE) + (row_height - badge_display_size) / 2,
-							badge_display_size, badge_display_size
-						};
-						SDL_BlitScaled(badge, &badge_src, screen, &badge_dst);
-					}
-
-					int text_x = ox + opt_pad + badge_display_size + SCALE1(6);
-
-					// Mute icon prefix (volume-mute icon, cropped to match text height)
-					if (is_muted) {
-						int mute_icon_h = SCALE1(12);
-						int mute_y = oy + SCALE1(row * BUTTON_SIZE) + (row_height - mute_icon_h) / 2;
-						SDL_Rect mute_src = {0, SCALE1(4), SCALE1(10), SCALE1(12)};
-						GFX_blitAssetColor(ASSET_VOLUME_MUTE, &mute_src, screen,
-						                   &(SDL_Rect){text_x, mute_y}, THEME_COLOR5_255);
-						text_x += mute_width;
-					}
-
-					// Offline pending icon prefix (wifi-off icon before title)
-					if (is_offline_pending) {
-						int wifi_size = SCALE1(12);
-						int wifi_y = oy + SCALE1(row * BUTTON_SIZE) + (row_height - wifi_size) / 2;
-						GFX_blitAssetColor(ASSET_WIFI_OFF, NULL, screen,
-						                   &(SDL_Rect){text_x, wifi_y}, THEME_COLOR5_255);
-						text_x += offline_width;
-					}
-
-					// Active-challenge trophy prefix
-					if (is_challenge) {
-						int trophy_h = SCALE1(11);
-						int trophy_y = oy + SCALE1(row * BUTTON_SIZE) + (row_height - trophy_h) / 2;
-						GFX_blitAssetColor(ASSET_TROPHY, NULL, screen,
-						                   &(SDL_Rect){text_x, trophy_y}, THEME_COLOR5_255);
-						text_x += challenge_width;
-					}
-
-					// Title text
-					SDL_Surface* title_text = TTF_RenderUTF8_Blended(font.small, ach->title, text_color);
-					SDL_BlitSurface(title_text, NULL, screen, &(SDL_Rect){
-						text_x,
-						oy + SCALE1((row * BUTTON_SIZE) + 1)
-					});
-					SDL_FreeSurface(title_text);
+				ach_names[j] = ach->title ? ach->title : "Achievement";
+				if (RA_isAchievementMuted(ach->id)) {
+					snprintf(ach_val_buf[j], sizeof(ach_val_buf[j]), "Muted");
+				} else if (ach->unlocked) {
+					snprintf(ach_val_buf[j], sizeof(ach_val_buf[j]), "%upts *", ach->points);
 				} else {
-					// Unselected row - just badge + title + indicators, no pills
-					int badge_display_size = SCALE1(BUTTON_SIZE - 4);
-					
-					// Badge icon
-					SDL_Surface* badge = RA_Badges_get(ach->badge_name, !ach->unlocked);
-					if (badge) {
-						SDL_Rect badge_src = {0, 0, badge->w, badge->h};
-						SDL_Rect badge_dst = {
-							ox + opt_pad,
-							oy + SCALE1(row * BUTTON_SIZE) + (row_height - badge_display_size) / 2,
-							badge_display_size, badge_display_size
-						};
-						SDL_BlitScaled(badge, &badge_src, screen, &badge_dst);
-					}
-
-					int text_x = ox + opt_pad + badge_display_size + SCALE1(6);
-
-					// Mute icon prefix (volume-mute icon, cropped to match text height)
-					if (is_muted) {
-						int mute_icon_h = SCALE1(12);
-						int mute_y = oy + SCALE1(row * BUTTON_SIZE) + (row_height - mute_icon_h) / 2;
-						SDL_Rect mute_src = {0, SCALE1(4), SCALE1(10), SCALE1(12)};
-						GFX_blitAssetColor(ASSET_VOLUME_MUTE, &mute_src, screen,
-						                   &(SDL_Rect){text_x, mute_y}, RGB_WHITE);
-						text_x += SCALE1(10) + SCALE1(4);
-					}
-
-					// Offline pending icon prefix (wifi-off icon before title)
-					if (is_offline_pending) {
-						int wifi_size = SCALE1(12);
-						int wifi_y = oy + SCALE1(row * BUTTON_SIZE) + (row_height - wifi_size) / 2;
-						GFX_blitAssetColor(ASSET_WIFI_OFF, NULL, screen,
-						                   &(SDL_Rect){text_x, wifi_y}, RGB_WHITE);
-						text_x += wifi_size + SCALE1(4);
-					}
-
-					// Active-challenge trophy prefix
-					if (is_challenge) {
-						int trophy_h = SCALE1(11);
-						int trophy_y = oy + SCALE1(row * BUTTON_SIZE) + (row_height - trophy_h) / 2;
-						GFX_blitAssetColor(ASSET_TROPHY, NULL, screen,
-						                   &(SDL_Rect){text_x, trophy_y}, RGB_WHITE);
-						text_x += SCALE1(10) + SCALE1(4);
-					}
-
-					// Title text (white for unselected)
-					SDL_Surface* title_text = TTF_RenderUTF8_Blended(font.small, ach->title, COLOR_WHITE);
-					SDL_BlitSurface(title_text, NULL, screen, &(SDL_Rect){
-						text_x,
-						oy + SCALE1((row * BUTTON_SIZE) + 1)
-					});
-					SDL_FreeSurface(title_text);
+					snprintf(ach_val_buf[j], sizeof(ach_val_buf[j]), "%upts", ach->points);
 				}
+				ach_vals[j] = ach_val_buf[j];
 			}
-
-			// Button hints at bottom with dynamic Y and X button text
-			int selected_muted = (filtered_count > 0) ? RA_isAchievementMuted(filtered[selected]->id) : 0;
-			char* hints[] = {"Y", ach_filter_locked_only ? "SHOW ALL" : "SHOW LOCKED", "X", selected_muted ? "UNMUTE" : "MUTE", NULL};
-			GFX_blitButtonGroup(hints, 0, screen, 1);
-
+			char hdr[64];
+			snprintf(hdr, sizeof(hdr), "Achievements (%u/%u)", unlocked, total);
+			const char* desc = (selected >= 0 && selected < filtered_count && filtered[selected]->description)
+				? filtered[selected]->description
+				: (ach_filter_locked_only ? "Filter: Locked Only (Y: All)" : "Y: Locked Only * X: Mute");
+			BrickedUI_renderOptionsList(screen, hdr, ach_names, ach_vals, ach_n, selected, desc, 0);
 			GFX_flip(screen);
 			dirty = 0;
+		} else {
+			GFX_delay();
 		}
 	}
 
@@ -952,14 +621,14 @@ static int OptionAchievements_openMenu(MenuList* list, int i) {
 static MenuList options_menu = {
 	.type = MENU_LIST,
 	.items = (MenuItem[]) {
-		{"Frontend", "NextUI (" BUILD_DATE " " BUILD_HASH ")",.on_confirm=OptionFrontend_openMenu},
-		{"Emulator",.on_confirm=OptionEmulator_openMenu},
-		{"Shaders",.on_confirm=OptionShaders_openMenu},
-		{"Cheats",.on_confirm=OptionCheats_openMenu},
-		{"Controls",.on_confirm=OptionControls_openMenu},
-		{"Shortcuts",.on_confirm=OptionShortcuts_openMenu},
-		{"Achievements",.on_confirm=OptionAchievements_openMenu},
-		{"Save Changes",.on_confirm=OptionSaveChanges_openMenu},
+		{"Display", "Presets, screen size, bezel & FF", .on_confirm=OptionDisplay_openMenu},
+		{"Ambient Lights", "Per-zone Brick Hammer RGB LEDs", .on_confirm=OptionAmbient_openMenu},
+		{"Emulator", .on_confirm=OptionEmulator_openMenu},
+		{"Cheats", .on_confirm=OptionCheats_openMenu},
+		{"Controls", .on_confirm=OptionControls_openMenu},
+		{"Shortcuts", .on_confirm=OptionShortcuts_openMenu},
+		{"Achievements", .on_confirm=OptionAchievements_openMenu},
+		{"Save Changes", .on_confirm=OptionSaveChanges_openMenu},
 		{NULL},
 		{NULL},
 	}
@@ -971,14 +640,12 @@ static int save_changes_index = 7;
 // Update options menu visibility based on RA enable state
 static void Options_updateVisibility(void) {
 	if (CFG_getRAEnable()) {
-		// RA enabled: show Achievements at index 6, Save Changes at index 7
 		options_menu.items[6].name = "Achievements";
 		options_menu.items[6].on_confirm = OptionAchievements_openMenu;
 		options_menu.items[7].name = "Save Changes";
 		options_menu.items[7].on_confirm = OptionSaveChanges_openMenu;
 		save_changes_index = 7;
 	} else {
-		// RA disabled: hide Achievements, move Save Changes to index 6
 		options_menu.items[6].name = "Save Changes";
 		options_menu.items[6].desc = NULL;
 		options_menu.items[6].on_confirm = OptionSaveChanges_openMenu;
@@ -1688,16 +1355,50 @@ void Menu_loop(void) {
 					show_menu = 0;
 				break;
 				
-				case ITEM_SAVE: {
-					Menu_saveState();
-					status = STATUS_SAVE;
-					show_menu = 0;
-				}
-				break;
+				case ITEM_SAVE:
 				case ITEM_LOAD: {
-					Menu_loadState();
-					status = STATUS_LOAD;
-					show_menu = 0;
+					// BrickedUI: 2x4 Visual Save States Grid Picker (all 8 slots with timestamps + NEW badge)
+					int is_save = (selected == ITEM_SAVE);
+					int grid_open = 1, gdirty = 1, gconfirm = 0;
+					char emu_tag[64] = {0};
+					getEmuName(game.path, emu_tag);
+					BrickedUI_onSlotsOpen();
+					while (grid_open) {
+						GFX_startFrame();
+						PAD_poll();
+						if (PAD_justRepeated(BTN_LEFT)) { menu.slot = (menu.slot + 7) % 8; BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV); gdirty = 1; }
+						else if (PAD_justRepeated(BTN_RIGHT)) { menu.slot = (menu.slot + 1) % 8; BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT); gdirty = 1; }
+						else if (PAD_justRepeated(BTN_UP) || PAD_justRepeated(BTN_DOWN)) { menu.slot = (menu.slot + 4) % 8; BrickedUI_playSFX(BRICKED_SFX_TAB); gdirty = 1; }
+						else if (PAD_justPressed(BTN_B)) { BrickedUI_playSFX(BRICKED_SFX_BACK); grid_open = 0; }
+						else if (PAD_justPressed(BTN_A)) { gconfirm = 1; grid_open = 0; }
+						PWR_update(&gdirty, &show_setting, Menu_beforeSleep, Menu_afterSleep);
+						if (gdirty || BrickedUI_isAnimating()) {
+							BrickedUI_setHud(show_setting, GetBrightness(), GetVolume());
+							BrickedUI_renderSaveGrid(screen, menu.bitmap, emu_tag, game.name, game.path, rom_name, menu.slot, is_save);
+							GFX_flip(screen);
+							gdirty = 0;
+						} else {
+							GFX_delay();
+						}
+						hdmimon();
+					}
+					if (gconfirm) {
+						if (is_save) {
+							Menu_saveState();
+							BrickedUI_clearSlotCache();
+							BrickedUI_flashLedCue(0x42D88A, 350);
+							status = STATUS_SAVE;
+						} else {
+							Menu_loadState();
+							BrickedUI_flashLedCue(0x4A90E2, 350);
+							status = STATUS_LOAD;
+						}
+						show_menu = 0;
+					} else {
+						Menu_updateState();
+						loaded_slot = -1;
+						dirty = 1;
+					}
 				}
 				break;
 				case ITEM_OPTS: {
@@ -1725,11 +1426,8 @@ void Menu_loop(void) {
 				}
 				break;
 				case ITEM_SHRINK: {
-					// BrickedUI: Save current slot + screenshot and pin live dock on Home
+					// BrickedUI: Two-stage switch-off -> save -> shrink handled cleanly on exit in minarch.c
 					extern int bricked_shrink_exit;
-					newScreenshot = 0;
-					Menu_saveState();
-					putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
 					bricked_shrink_exit = 1;
 					status = STATUS_QUIT;
 					show_menu = 0;
@@ -1827,7 +1525,7 @@ void Menu_loop(void) {
 }
 
 void Menu_setCoreVersionDesc(const char* version) {
-	options_menu.items[1].desc = (char*)version;
+	options_menu.items[2].desc = (char*)version;
 }
 
 void Menu_waitScreenshot(void) {

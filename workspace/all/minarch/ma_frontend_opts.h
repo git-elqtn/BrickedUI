@@ -62,7 +62,9 @@ int Menu_messageWithFont(char* message, char** pairs, TTF_Font* f);
 // Helper (also called from minarch.c)
 char* getSaveDesc(void);
 
-// Option menus (called from options_menu in minarch.c)
+// Option menus (called from options_menu in ma_menu.c)
+int OptionDisplay_openMenu(MenuList* list, int i);
+int OptionAmbient_openMenu(MenuList* list, int i);
 int OptionFrontend_openMenu(MenuList* list, int i);
 int OptionEmulator_openMenu(MenuList* list, int index);
 int OptionShaders_openMenu(MenuList* list, int i);
@@ -70,3 +72,14 @@ int OptionCheats_openMenu(MenuList* list, int i);
 int OptionControls_openMenu(MenuList* list, int i);
 int OptionShortcuts_openMenu(MenuList* list, int i);
 int OptionSaveChanges_openMenu(MenuList* list, int i);
+
+// BrickedUI Display Preset & Persistent FF Speed helpers
+int  BrickedDisplay_getPreset(void);
+const char* BrickedDisplay_getPresetName(int preset);
+void BrickedDisplay_applyPreset(int preset, int save_pref);
+void BrickedDisplay_cyclePreset(void);
+void BrickedDisplay_cycleScaling(void);
+void BrickedDisplay_loadGamePrefs(void);
+void BrickedDisplay_saveGamePrefs(void);
+void BrickedDisplay_loadFFSpeed(void);
+void BrickedDisplay_saveFFSpeed(int ff_idx);

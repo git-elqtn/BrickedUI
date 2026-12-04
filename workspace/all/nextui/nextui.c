@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <msettings.h>
 #include <sys/types.h>
 #include <dirent.h>
@@ -351,11 +352,15 @@ static void Directory_index(Directory* self) {
     if (map) Hash_free(map);  // Free the map at the end
 }
 
-#define FAUX_FAVS_PATH SDCARD_PATH "/.bricked_favorites"
+#define FAUX_FAVS_PATH    SDCARD_PATH "/.bricked_favorites"
+#define FAUX_PLAYING_PATH SDCARD_PATH "/.bricked_playing"
+#define FAUX_BACKLOG_PATH SDCARD_PATH "/.bricked_backlog"
 static Array* getRoot(void);
 static Array* getRoms(void);
 static Array* getRecents(void);
 static Array* getFavorites(void);
+static Array* getPlaying(void);
+static Array* getBacklogBeaten(void);
 static Array* getCollection(char* path);
 static Array* getDiscs(char* path);
 static Array* getEntries(char* path);
@@ -366,7 +371,10 @@ static Directory* Directory_new(char* path, int selected) {
 
 	Directory* self = malloc(sizeof(Directory));
 	self->path = strdup(path);
-	self->name = strdup(exactMatch(path, FAUX_FAVS_PATH) ? "Favorites" : display_name);
+	const char* faux_name = exactMatch(path, FAUX_FAVS_PATH) ? "Favorites" :
+	                        (exactMatch(path, FAUX_PLAYING_PATH) ? "Playing" :
+	                        (exactMatch(path, FAUX_BACKLOG_PATH) ? "Backlog" : display_name));
+	self->name = strdup(faux_name);
 	if (exactMatch(path, SDCARD_PATH)) {
 		self->entries = getRoot();
 	}
@@ -375,6 +383,12 @@ static Directory* Directory_new(char* path, int selected) {
 	}
 	else if (exactMatch(path, FAUX_FAVS_PATH)) {
 		self->entries = getFavorites();
+	}
+	else if (exactMatch(path, FAUX_PLAYING_PATH)) {
+		self->entries = getPlaying();
+	}
+	else if (exactMatch(path, FAUX_BACKLOG_PATH)) {
+		self->entries = getBacklogBeaten();
 	}
 	else if (exactMatch(path, ROMS_PATH)) {
 		self->entries = getRoms();
@@ -981,6 +995,69 @@ static Array* getFavorites(void) {
 	return entries;
 }
 
+static Array* getPlaying(void) {
+	Array* entries = Array_new();
+	int n = BrickedUI_getStatusCount(BRICKED_STATUS_PLAYING);
+	for (int i = 0; i < n; i++) {
+		const char* fp = BrickedUI_getStatusPathByTag(BRICKED_STATUS_PLAYING, i);
+		if (fp && exists((char*)fp)) {
+			Array_push(entries, Entry_new((char*)fp, ENTRY_ROM));
+		}
+	}
+	EntryArray_sort(entries);
+	return entries;
+}
+
+static Array* getBacklogBeaten(void) {
+	Array* entries = Array_new();
+	int nb = BrickedUI_getStatusCount(BRICKED_STATUS_BACKLOG);
+	for (int i = 0; i < nb; i++) {
+		const char* fp = BrickedUI_getStatusPathByTag(BRICKED_STATUS_BACKLOG, i);
+		if (fp && exists((char*)fp)) {
+			Array_push(entries, Entry_new((char*)fp, ENTRY_ROM));
+		}
+	}
+	int nd = BrickedUI_getStatusCount(BRICKED_STATUS_BEATEN);
+	for (int i = 0; i < nd; i++) {
+		const char* fp = BrickedUI_getStatusPathByTag(BRICKED_STATUS_BEATEN, i);
+		if (fp && exists((char*)fp)) {
+			Array_push(entries, Entry_new((char*)fp, ENTRY_ROM));
+		}
+	}
+	return entries;
+}
+
+static void populateBrickedTools(BrickedSettingsState* cfg) {
+	cfg->tool_count = 0;
+	Entry* scraper = entryFromPakName("Scan & Scrape");
+	if (scraper) {
+		snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Scan & Scrape");
+		snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "%s", scraper->path);
+		cfg->tool_count++;
+		Entry_free(scraper);
+	}
+	char tools_dir[256];
+	snprintf(tools_dir, sizeof(tools_dir), "%s/Tools/%s", SDCARD_PATH, PLATFORM);
+	DIR* dh = opendir(tools_dir);
+	if (dh) {
+		struct dirent* dp;
+		while ((dp = readdir(dh)) != NULL && cfg->tool_count < BRICKED_SCAN_MAX) {
+			if (hide(dp->d_name) || !suffixMatch(".pak", dp->d_name)) continue;
+			char full[256];
+			snprintf(full, sizeof(full), "%s/%s", tools_dir, dp->d_name);
+			int dup = 0;
+			for (int j = 0; j < cfg->tool_count; j++) if (strcmp(cfg->tool_paths[j], full) == 0) dup = 1;
+			if (dup) continue;
+			char disp[64];
+			getDisplayName(full, disp);
+			snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "%.47s", disp);
+			snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "%s", full);
+			cfg->tool_count++;
+		}
+		closedir(dh);
+	}
+}
+
 static Array* getCollection(char* path) {
 	Array* entries = Array_new();
 	FILE* file = fopen(path, "r");
@@ -1389,6 +1466,10 @@ static void openRom(char* path, char* last) {
 	char emu_path[256];
 	getEmuPath(emu_name, emu_path);
 
+	// Smart Playing auto-tag: untagged games automatically become Playing when launched
+	if (BrickedUI_getStatusTag(sd_path) == BRICKED_STATUS_NONE) {
+		BrickedUI_setStatusTag(sd_path, BRICKED_STATUS_PLAYING);
+	}
 	BrickedUI_audioQuit();
 	// NOTE: escapeSingleQuotes() modifies the passed string
 	// so we need to save the path before we call that
@@ -2409,58 +2490,46 @@ int main (int argc, char *argv[]) {
 	initImageLoaderPool();
 	BrickedUI_init();
 	Menu_init();
-	// Build L/R Header Tabs: GBA first, then other consoles with ROMs, then Recent, Fav, Tools
+	// Streamlined Option B 4-Tab Home: Playing | All Games | Fav | Backlog (Tools moved to Settings Hub)
 	bricked_tab_count = 0;
 	{
 		Array* rom_dirs = getRoms();
-		for (int pass = 0; pass < 2; pass++) {
-			for (int i = 0; i < rom_dirs->count && bricked_tab_count < BRICKED_MAX_TABS - 3; i++) {
-				Entry* re = rom_dirs->items[i];
-				int is_gba = (strstr(re->path, "(GBA)") != NULL || strstr(re->path, "(MGBA)") != NULL);
-				if ((pass == 0 && !is_gba) || (pass == 1 && is_gba)) continue;
-				char tag[24] = {0};
-				const char* lp = strrchr(re->path, '(');
-				const char* rp = lp ? strchr(lp, ')') : NULL;
-				if (lp && rp && (rp - lp - 1) > 0 && (rp - lp - 1) < (int)sizeof(tag)) {
-					memcpy(tag, lp + 1, (size_t)(rp - lp - 1));
-					tag[rp - lp - 1] = '\0';
-				} else {
-					snprintf(tag, sizeof(tag), "%.12s", re->name);
-				}
-				snprintf(bricked_tabs[bricked_tab_count].label, sizeof(bricked_tabs[0].label), "%s", tag);
-				snprintf(bricked_tabs[bricked_tab_count].path, sizeof(bricked_tabs[0].path), "%s", re->path);
-				bricked_tab_labels[bricked_tab_count] = bricked_tabs[bricked_tab_count].label;
-				bricked_tab_count++;
-			}
+		char all_games_path[256];
+		if (rom_dirs->count == 1) {
+			Entry* only = rom_dirs->items[0];
+			snprintf(all_games_path, sizeof(all_games_path), "%s", only->path);
+		} else {
+			snprintf(all_games_path, sizeof(all_games_path), "%s", ROMS_PATH);
 		}
 		EntryArray_free(rom_dirs);
-		if (bricked_tab_count < BRICKED_MAX_TABS) {
-			snprintf(bricked_tabs[bricked_tab_count].label, sizeof(bricked_tabs[0].label), "Recent");
-			snprintf(bricked_tabs[bricked_tab_count].path, sizeof(bricked_tabs[0].path), "%s", FAUX_RECENT_PATH);
-			bricked_tab_labels[bricked_tab_count] = bricked_tabs[bricked_tab_count].label;
-			bricked_tab_count++;
-		}
-		if (bricked_tab_count < BRICKED_MAX_TABS) {
-			snprintf(bricked_tabs[bricked_tab_count].label, sizeof(bricked_tabs[0].label), "Fav");
-			snprintf(bricked_tabs[bricked_tab_count].path, sizeof(bricked_tabs[0].path), "%s", FAUX_FAVS_PATH);
-			bricked_tab_labels[bricked_tab_count] = bricked_tabs[bricked_tab_count].label;
-			bricked_tab_count++;
-		}
-		if (hasTools() && !simple_mode && bricked_tab_count < BRICKED_MAX_TABS) {
-			snprintf(bricked_tabs[bricked_tab_count].label, sizeof(bricked_tabs[0].label), "Tools");
-			snprintf(bricked_tabs[bricked_tab_count].path, sizeof(bricked_tabs[0].path), "%s/Tools/%s", SDCARD_PATH, PLATFORM);
-			bricked_tab_labels[bricked_tab_count] = bricked_tabs[bricked_tab_count].label;
-			bricked_tab_count++;
-		}
+
+		snprintf(bricked_tabs[0].label, sizeof(bricked_tabs[0].label), "Playing");
+		snprintf(bricked_tabs[0].path,  sizeof(bricked_tabs[0].path),  "%s", FAUX_PLAYING_PATH);
+		bricked_tab_labels[0] = bricked_tabs[0].label;
+
+		snprintf(bricked_tabs[1].label, sizeof(bricked_tabs[1].label), "Games");
+		snprintf(bricked_tabs[1].path,  sizeof(bricked_tabs[1].path),  "%s", all_games_path);
+		bricked_tab_labels[1] = bricked_tabs[1].label;
+
+		snprintf(bricked_tabs[2].label, sizeof(bricked_tabs[2].label), "Fav");
+		snprintf(bricked_tabs[2].path,  sizeof(bricked_tabs[2].path),  "%s", FAUX_FAVS_PATH);
+		bricked_tab_labels[2] = bricked_tabs[2].label;
+
+		snprintf(bricked_tabs[3].label, sizeof(bricked_tabs[3].label), "Backlog");
+		snprintf(bricked_tabs[3].path,  sizeof(bricked_tabs[3].path),  "%s", FAUX_BACKLOG_PATH);
+		bricked_tab_labels[3] = bricked_tabs[3].label;
+		bricked_tab_count = 4;
+
 		int matched = -1;
 		for (int i = 0; i < bricked_tab_count; i++) {
 			if (top && exactMatch(top->path, bricked_tabs[i].path)) { matched = i; break; }
 		}
 		if (matched >= 0) {
 			bricked_active_tab = matched;
-		} else if (bricked_tab_count > 0) {
-			bricked_active_tab = 0;
-			openDirectory(bricked_tabs[0].path, 0);
+		} else {
+			// Start on Playing if populated, otherwise jump straight to Games
+			bricked_active_tab = (BrickedUI_getStatusCount(BRICKED_STATUS_PLAYING) > 0) ? 0 : 1;
+			openDirectory(bricked_tabs[bricked_active_tab].path, 0);
 		}
 		bricked_cache_dirty = 1;
 	}
@@ -2533,7 +2602,7 @@ int main (int argc, char *argv[]) {
 		// user-assignable buttons, handled before the per-screen input so they work
 		// from the game list, the game switcher and the quick menu alike.
 		// skipped while the brightness/volume overlay owns input, same as L1/R1 below.
-		if (!show_setting) {
+		if (!show_setting && currentScreen != SCREEN_GAMELIST) {
 			if (PAD_justPressed(BTN_FN1)) runFnAction(0);
 			else if (PAD_justPressed(BTN_FN2)) runFnAction(1);
 			else if (PAD_justPressed(BTN_FN3)) runFnAction(2);
@@ -2888,11 +2957,12 @@ int main (int argc, char *argv[]) {
 					}
 				}
 				else {
-					static const int tab_rows[5] = { 9, 10, 6, 3, 1 };
+					int tab_rows[5] = { 14, 10, 6, 3, bricked_cfg.tool_count > 0 ? bricked_cfg.tool_count : 1 };
 					int max_rows = (bricked_cfg.tab >= 0 && bricked_cfg.tab < 5) ? tab_rows[bricked_cfg.tab] : 1;
 					if (PAD_justPressed(BTN_L1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
 						bricked_cfg.tab = (bricked_cfg.tab + 4) % 5;
 						bricked_cfg.idx = 0;
+						bricked_cfg.sel_anim = 0.0f;
 						bricked_cfg.status_msg[0] = '\0';
 						BrickedUI_playSFX(BRICKED_SFX_TAB);
 						dirty = 1;
@@ -2900,6 +2970,7 @@ int main (int argc, char *argv[]) {
 					else if (PAD_justPressed(BTN_R1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) {
 						bricked_cfg.tab = (bricked_cfg.tab + 1) % 5;
 						bricked_cfg.idx = 0;
+						bricked_cfg.sel_anim = 0.0f;
 						bricked_cfg.status_msg[0] = '\0';
 						BrickedUI_playSFX(BRICKED_SFX_TAB);
 						dirty = 1;
@@ -2932,38 +3003,37 @@ int main (int argc, char *argv[]) {
 							else if (bricked_cfg.idx == 3) { bricked_cart_mode = !bricked_cart_mode; BrickedUI_playSFX(BRICKED_SFX_FLIP); }
 							else if (bricked_cfg.idx == 4) {
 								int nb = GetBrightness() + (is_l ? -1 : 1);
-								if (nb < 0) nb = 0;
-								if (nb > 10) nb = 10;
-								SetBrightness(nb);
-								bricked_cfg.brightness = nb;
+								if (nb < 0) nb = 0; if (nb > 10) nb = 10;
+								SetBrightness(nb); bricked_cfg.brightness = nb;
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
 							else if (bricked_cfg.idx == 5) {
 								int nc = GetColortemp() + (is_l ? -1 : 1);
-								if (nc < 0) nc = 0;
-								if (nc > 40) nc = 40;
-								SetColortemp(nc);
-								bricked_cfg.colortemp = nc;
+								if (nc < 0) nc = 0; if (nc > 40) nc = 40;
+								SetColortemp(nc); bricked_cfg.colortemp = nc;
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
 							else if (bricked_cfg.idx == 6) {
 								int nv = GetVolume() + (is_l ? -1 : 1);
-								if (nv < 0) nv = 0;
-								if (nv > 20) nv = 20;
-								SetVolume(nv);
-								bricked_cfg.volume = nv;
+								if (nv < 0) nv = 0; if (nv > 20) nv = 20;
+								SetVolume(nv); bricked_cfg.volume = nv;
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
 							}
-							else if (bricked_cfg.idx == 7) {
-								BrickedUI_setLedMode(BrickedUI_getLedMode() + (is_l ? -1 : 1));
+							else if (bricked_cfg.idx == 7 || bricked_cfg.idx == 9 || bricked_cfg.idx == 11) {
+								int z = (bricked_cfg.idx - 7) / 2;
+								BrickedUI_setZoneLedMode(z, BrickedUI_getZoneLedMode(z) + (is_l ? -1 : 1));
 								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 							}
-							else if (bricked_cfg.idx == 8) {
-								int lb = BrickedUI_getLedBrightness() + (is_l ? -20 : 20);
-								if (lb < 20) lb = 20;
-								if (lb > 100) lb = 100;
-								BrickedUI_setLedBrightness(lb);
+							else if (bricked_cfg.idx == 8 || bricked_cfg.idx == 10 || bricked_cfg.idx == 12) {
+								int z = (bricked_cfg.idx - 8) / 2;
+								int lb = BrickedUI_getZoneLedBrightness(z) + (is_l ? -20 : 20);
+								if (lb < 20) lb = 20; if (lb > 100) lb = 100;
+								BrickedUI_setZoneLedBrightness(z, lb);
 								BrickedUI_playSFX(is_l ? BRICKED_SFX_FLICK_PREV : BRICKED_SFX_FLICK_NEXT);
+							}
+							else if (bricked_cfg.idx == 13) {
+								BrickedUI_setLedCuesEnabled(!BrickedUI_getLedCuesEnabled());
+								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 							}
 						}
 						else if (bricked_cfg.tab == 1) {
@@ -3109,9 +3179,11 @@ int main (int argc, char *argv[]) {
 								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 							}
 						}
-						else if (bricked_cfg.tab == 4 && is_a) {
-							Entry* pak = entryFromPakName("Scan & Scrape");
-							if (pak) { BrickedUI_playSFX(BRICKED_SFX_TOGGLE); bricked_cfg.open = 0; Entry_open(pak); Entry_free(pak); }
+						else if (bricked_cfg.tab == 4 && is_a && bricked_cfg.idx >= 0 && bricked_cfg.idx < bricked_cfg.tool_count) {
+							BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+							bricked_cfg.open = 0;
+							Entry* pak = Entry_newNamed(bricked_cfg.tool_paths[bricked_cfg.idx], ENTRY_PAK, bricked_cfg.tool_names[bricked_cfg.idx]);
+							if (pak) { Entry_open(pak); Entry_free(pak); }
 						}
 						(void)is_r;
 						dirty = 1;
@@ -3119,14 +3191,20 @@ int main (int argc, char *argv[]) {
 				}
 			}
 			else if (bricked_slots_open) {
-				if (PAD_justRepeated(BTN_UP) || PAD_justRepeated(BTN_LEFT)) {
+				// 2x4 Save States Grid navigation (Left/Right = +-1, Up/Down = +-4)
+				if (PAD_justRepeated(BTN_LEFT)) {
 					bricked_slot_idx = (bricked_slot_idx + 7) % 8;
 					BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV);
 					dirty = 1;
 				}
-				else if (PAD_justRepeated(BTN_DOWN) || PAD_justRepeated(BTN_RIGHT)) {
+				else if (PAD_justRepeated(BTN_RIGHT)) {
 					bricked_slot_idx = (bricked_slot_idx + 1) % 8;
 					BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT);
+					dirty = 1;
+				}
+				else if (PAD_justRepeated(BTN_UP) || PAD_justRepeated(BTN_DOWN)) {
+					bricked_slot_idx = (bricked_slot_idx + 4) % 8;
+					BrickedUI_playSFX(BRICKED_SFX_TAB);
 					dirty = 1;
 				}
 				else if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_Y)) {
@@ -3158,6 +3236,9 @@ int main (int argc, char *argv[]) {
 					bricked_cfg.kb_mode = 0;
 					bricked_cfg.status_msg[0] = '\0';
 					bricked_cfg.slide = 0.0f;
+					bricked_cfg.tab_anim = (float)bricked_cfg.tab;
+					bricked_cfg.sel_anim = 0.0f;
+					populateBrickedTools(&bricked_cfg);
 					bricked_cfg.brightness = GetBrightness();
 					bricked_cfg.colortemp = GetColortemp();
 					bricked_cfg.volume = GetVolume();
@@ -3315,11 +3396,33 @@ int main (int argc, char *argv[]) {
 					readyResume(entry);
 
 				if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_FN1)) {
-					// BrickedUI: FN1 toggles Favorite on selected game
-					BrickedUI_toggleFavorite(entry->path);
+					// BrickedUI: FN1 toggles Favorite on selected game + micro-toast
+					int added = BrickedUI_toggleFavorite(entry->path);
+					BrickedUI_showToast(added ? "Added to Favorites" : "Removed Favorite", added ? 0xF5B818 : 0x565E6A);
 					if (exactMatch(top->path, FAUX_FAVS_PATH)) {
 						Directory* old_top = top;
 						top = Directory_new(FAUX_FAVS_PATH, 0);
+						stack->items[stack->count - 1] = top;
+						Directory_free(old_top);
+						bricked_cache_dirty = 1;
+						total = top->entries->count;
+					}
+					dirty = 1;
+				}
+				else if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_FN2)) {
+					// BrickedUI: FN2 cycles game status tag (Playing / Beaten / Backlog / None) + micro-toast
+					BrickedStatusTag nt = BrickedUI_cycleStatusTag(entry->path);
+					const char* tl = BrickedUI_statusTagLabel(nt);
+					char tmsg[48];
+					if (tl) snprintf(tmsg, sizeof(tmsg), "Tagged: %s", tl);
+					else snprintf(tmsg, sizeof(tmsg), "Tag Cleared");
+					uint32_t tc = (nt == BRICKED_STATUS_PLAYING) ? 0x22A062 : ((nt == BRICKED_STATUS_BEATEN) ? 0xD89818 : ((nt == BRICKED_STATUS_BACKLOG) ? 0x4A6FA5 : 0x565E6A));
+					BrickedUI_showToast(tmsg, tc);
+					BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+					if (exactMatch(top->path, FAUX_PLAYING_PATH) || exactMatch(top->path, FAUX_BACKLOG_PATH)) {
+						char rpath[256]; snprintf(rpath, sizeof(rpath), "%s", top->path);
+						Directory* old_top = top;
+						top = Directory_new(rpath, 0);
 						stack->items[stack->count - 1] = top;
 						Directory_free(old_top);
 						bricked_cache_dirty = 1;
@@ -3378,7 +3481,7 @@ int main (int argc, char *argv[]) {
 			}
 		}
 
-		if (currentScreen == SCREEN_GAMELIST && !startgame && (BrickedUI_isAnimating() || (bricked_cfg.open && bricked_cfg.slide < 0.99f))) {
+		if (currentScreen == SCREEN_GAMELIST && !startgame && (BrickedUI_isAnimating() || (bricked_cfg.open && (bricked_cfg.slide < 0.99f || fabsf((float)bricked_cfg.tab - bricked_cfg.tab_anim) > 0.02f)))) {
 			dirty = 1;
 		}
 

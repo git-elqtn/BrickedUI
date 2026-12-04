@@ -1,5 +1,7 @@
 #include "ma_internal.h"
 #include "ma_input.h"
+#include "ma_frontend_opts.h"
+#include "../nextui/brickedui_theme.h"
 
 #include <string.h>
 
@@ -45,15 +47,13 @@ void input_poll_callback(void) {
 			extern int bricked_shrink_exit;
 			menu_hold_triggered = 1;
 			ignore_menu = 1;
+			// Defer state save until after the instant power-off collapse in minarch.c
 			bricked_shrink_exit = 1;
-			newScreenshot = 1;
 			quit = 1;
-			Menu_saveState();
-			putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
 		}
 	}
 
-	// BrickedUI: SELECT + L1 = Quick Save (with live screenshot), SELECT + R1 = Quick Load
+	// BrickedUI: SELECT + L1 = Quick Save, SELECT + R1 = Quick Load, SELECT + R2 = Toggle Fast-Forward
 	static int sel_chord_used = 0;
 	if (!PAD_isPressed(BTN_SELECT)) sel_chord_used = 0;
 	if (PAD_isPressed(BTN_SELECT) && !PAD_isPressed(BTN_MENU)) {
@@ -61,9 +61,32 @@ void input_poll_callback(void) {
 			sel_chord_used = 1;
 			newScreenshot = 1;
 			Menu_saveState();
+			BrickedUI_clearSlotCache();
+			BrickedUI_showToast("Quick Saved", 0x22A062);
+			BrickedUI_flashLedCue(0x42D88A, 350);
 		} else if (PAD_justPressed(BTN_R1)) {
 			sel_chord_used = 1;
 			Menu_loadState();
+			BrickedUI_showToast("Quick Loaded", 0x4A90E2);
+			BrickedUI_flashLedCue(0x4A90E2, 350);
+		} else if (PAD_justPressed(BTN_R2)) {
+			sel_chord_used = 1;
+			ff_toggled = !ff_toggled;
+			ff_hold_active = 0;
+			setFastForward(ff_toggled);
+			if (ff_toggled && rewind_toggle) {
+				rewind_toggle = 0; rewind_pressed = 0;
+				Rewind_sync_encode_state(); rewinding = 0;
+			}
+			char ffmsg[40];
+			if (ff_toggled) {
+				const char* sp = (max_ff_speed >= 0 && max_ff_speed < config.frontend.options[FE_OPT_MAXFF].count)
+				                 ? config.frontend.options[FE_OPT_MAXFF].labels[max_ff_speed] : "4x";
+				snprintf(ffmsg, sizeof(ffmsg), "Fast-Forward: ON (%s)", sp);
+			} else {
+				snprintf(ffmsg, sizeof(ffmsg), "Fast-Forward: OFF");
+			}
+			BrickedUI_showToast(ffmsg, ff_toggled ? 0xE25A18 : 0x565E6A);
 		}
 	}
 
@@ -226,7 +249,7 @@ void input_poll_callback(void) {
 		}
 	}
 	if (sel_chord_used) {
-		consumed_mask |= (1 << BTN_ID_SELECT) | (1 << BTN_ID_L1) | (1 << BTN_ID_R1);
+		consumed_mask |= (1 << BTN_ID_SELECT) | (1 << BTN_ID_L1) | (1 << BTN_ID_R1) | (1 << BTN_ID_R2);
 	}
 
 	// BrickedUI: Back triggers L2 = Hold Rewind, R2 = Hold Fast-Forward when unbound by core (e.g. GBA/GBC/GB)
@@ -240,11 +263,13 @@ void input_poll_callback(void) {
 		rewind_pressed = 1;
 	}
 	static int r2_ff_active = 0;
-	if (!r2_bound) {
+	if (!r2_bound && !PAD_isPressed(BTN_SELECT)) {
 		if (PAD_isPressed(BTN_R2) && !r2_ff_active) { r2_ff_active = 1; ff_hold_active = 1; setFastForward(1); }
 		else if (!PAD_isPressed(BTN_R2) && r2_ff_active) { r2_ff_active = 0; ff_hold_active = 0; if (!ff_toggled) setFastForward(0); }
+	} else if (!PAD_isPressed(BTN_R2) && r2_ff_active) {
+		r2_ff_active = 0; ff_hold_active = 0; if (!ff_toggled) setFastForward(0);
 	}
-	// BrickedUI: While Fast-Forward is active, FN1 / FN2 step FF speed down / up (2x, 3x, 4x, 6x, 8x)
+	// BrickedUI: While Fast-Forward is active, FN1/FN2 step & persist FF speed; otherwise Display Tweaker!
 	if (fast_forward) {
 		static const int ff_steps[5] = { 1, 2, 3, 5, 7 }; // 2x, 3x, 4x, 6x, 8x
 		int delta = PAD_justPressed(BTN_FN2) ? 1 : (PAD_justPressed(BTN_FN1) ? -1 : 0);
@@ -254,8 +279,17 @@ void input_poll_callback(void) {
 			ci += delta;
 			if (ci < 0) ci = 0;
 			if (ci > 4) ci = 4;
-			max_ff_speed = ff_steps[ci];
-			config.frontend.options[FE_OPT_MAXFF].value = max_ff_speed;
+			BrickedDisplay_saveFFSpeed(ff_steps[ci]);
+			char ffm[32];
+			snprintf(ffm, sizeof(ffm), "FF Speed: %s", config.frontend.options[FE_OPT_MAXFF].labels[max_ff_speed]);
+			BrickedUI_showToast(ffm, 0xE25A18);
+		}
+	} else if (!PAD_isPressed(BTN_MENU)) {
+		// Display Tweaker: FN1 = Cycle Screen Size, FN2 = Cycle Display Preset (saved per-game)
+		if (PAD_justPressed(BTN_FN1)) {
+			BrickedDisplay_cycleScaling();
+		} else if (PAD_justPressed(BTN_FN2)) {
+			BrickedDisplay_cyclePreset();
 		}
 	}
 

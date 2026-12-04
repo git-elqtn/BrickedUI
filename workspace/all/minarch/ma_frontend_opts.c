@@ -46,6 +46,357 @@ static int MenuList_freeItems(MenuList* list, int i) {
 	return MENU_CALLBACK_NOP;
 }
 
+#define BRICKED_DISPLAY_PREFS_FILE SHARED_USERDATA_PATH "/.minui/bricked_display.txt"
+#define BRICKED_FF_PREFS_FILE      SHARED_USERDATA_PATH "/.minui/bricked_ff.txt"
+#define BRICKED_PRESET_COUNT       5
+
+static int bricked_display_preset = 0; // 0=Authentic GBA, 1=Backlit SP-101, 2=Vivid IPS, 3=Sharp Raw, 4=Soft LCD
+static char* bricked_preset_labels[] = {
+	"Authentic GBA",
+	"Backlit SP-101",
+	"Vivid IPS",
+	"Sharp Raw",
+	"Soft LCD",
+	NULL
+};
+static char* bricked_led_mode_labels[] = {
+	"Off",
+	"Theme",
+	"Breath",
+	"Rainbow",
+	"Warm",
+	NULL
+};
+static char* bricked_led_brt_labels[] = {
+	"20%",
+	"40%",
+	"60%",
+	"80%",
+	"100%",
+	NULL
+};
+
+int BrickedDisplay_getPreset(void) { return bricked_display_preset; }
+const char* BrickedDisplay_getPresetName(int preset) {
+	if (preset < 0 || preset >= BRICKED_PRESET_COUNT) preset = 0;
+	return bricked_preset_labels[preset];
+}
+
+void BrickedDisplay_loadFFSpeed(void) {
+	FILE* f = fopen(BRICKED_FF_PREFS_FILE, "r");
+	if (!f) return;
+	int ff = 3;
+	if (fscanf(f, "%d", &ff) == 1 && ff >= 0 && ff < config.frontend.options[FE_OPT_MAXFF].count) {
+		max_ff_speed = ff;
+		config.frontend.options[FE_OPT_MAXFF].value = ff;
+	}
+	fclose(f);
+}
+
+void BrickedDisplay_saveFFSpeed(int ff_idx) {
+	if (ff_idx < 0) ff_idx = 0;
+	if (ff_idx >= config.frontend.options[FE_OPT_MAXFF].count) ff_idx = config.frontend.options[FE_OPT_MAXFF].count - 1;
+	max_ff_speed = ff_idx;
+	config.frontend.options[FE_OPT_MAXFF].value = ff_idx;
+	FILE* f = fopen(BRICKED_FF_PREFS_FILE, "w");
+	if (!f) return;
+	fprintf(f, "%d\n", ff_idx);
+	fclose(f);
+}
+
+static int findShaderIdxByName(const char* filename) {
+	char** list = config.shaders.options[SH_SHADER1].values;
+	if (!list || !filename) return -1;
+	for (int i = 0; list[i]; i++) {
+		if (strcmp(list[i], filename) == 0) return i;
+	}
+	return -1;
+}
+
+void BrickedDisplay_saveGamePrefs(void) {
+	if (!game.path[0]) return;
+	typedef struct { char path[256]; int preset, scale, ov; } DispRec;
+	DispRec recs[256];
+	int count = 0, found = 0;
+	FILE* f = fopen(BRICKED_DISPLAY_PREFS_FILE, "r");
+	if (f) {
+		char line[320];
+		while (fgets(line, sizeof(line), f) && count < 256) {
+			trimTrailingNewlines(line);
+			char* t1 = strchr(line, '\t');
+			if (!t1) continue;
+			*t1 = '\0';
+			int p = 0, sc = 0, ov = 0;
+			if (sscanf(t1 + 1, "%d %d %d", &p, &sc, &ov) == 3) {
+				strncpy(recs[count].path, line, sizeof(recs[0].path) - 1);
+				recs[count].path[sizeof(recs[0].path) - 1] = '\0';
+				if (strcmp(recs[count].path, game.path) == 0) {
+					recs[count].preset = bricked_display_preset;
+					recs[count].scale = screen_scaling;
+					recs[count].ov = overlay;
+					found = 1;
+				} else {
+					recs[count].preset = p;
+					recs[count].scale = sc;
+					recs[count].ov = ov;
+				}
+				count++;
+			}
+		}
+		fclose(f);
+	}
+	if (!found && count < 256) {
+		strncpy(recs[count].path, game.path, sizeof(recs[0].path) - 1);
+		recs[count].path[sizeof(recs[0].path) - 1] = '\0';
+		recs[count].preset = bricked_display_preset;
+		recs[count].scale = screen_scaling;
+		recs[count].ov = overlay;
+		count++;
+	}
+	f = fopen(BRICKED_DISPLAY_PREFS_FILE, "w");
+	if (!f) return;
+	for (int i = 0; i < count; i++) {
+		fprintf(f, "%s\t%d %d %d\n", recs[i].path, recs[i].preset, recs[i].scale, recs[i].ov);
+	}
+	fclose(f);
+}
+
+void BrickedDisplay_applyPreset(int preset, int save_pref) {
+	if (preset < 0) preset = BRICKED_PRESET_COUNT - 1;
+	if (preset >= BRICKED_PRESET_COUNT) preset = 0;
+	bricked_display_preset = preset;
+
+	const char* sh_file = NULL;
+	if (preset == 0) sh_file = "brickedui-agb001.glsl";
+	else if (preset == 1) sh_file = "brickedui-sp101.glsl";
+	else if (preset == 2) sh_file = "brickedui-vivid.glsl";
+
+	if (sh_file) {
+		int idx = findShaderIdxByName(sh_file);
+		if (idx >= 0) {
+			Config_syncShaders(config.shaders.options[SH_NROFSHADERS].key, 1);
+			Config_syncShaders(config.shaders.options[SH_SHADER1].key, idx);
+			Config_syncShaders(config.shaders.options[SH_SHADER1_FILTER].key, 0); // NEAREST
+			Config_syncShaders(config.shaders.options[SH_SRCTYPE1].key, 0);       // source
+			Config_syncShaders(config.shaders.options[SH_SCALETYPE1].key, 0);     // source
+			Config_syncShaders(config.shaders.options[SH_UPSCALE1].key, 3);       // 4x
+			Config_syncFrontend(config.frontend.options[FE_OPT_EFFECT].key, EFFECT_NONE);
+			Config_syncFrontend(config.frontend.options[FE_OPT_SHARPNESS].key, 0); // NEAREST
+			applyShaderSettings();
+		}
+	} else if (preset == 3) {
+		// Sharp Raw
+		Config_syncShaders(config.shaders.options[SH_NROFSHADERS].key, 0);
+		GFX_resetShaders();
+		Config_syncFrontend(config.frontend.options[FE_OPT_EFFECT].key, EFFECT_NONE);
+		Config_syncFrontend(config.frontend.options[FE_OPT_SHARPNESS].key, 0); // NEAREST
+	} else {
+		// Soft LCD
+		Config_syncShaders(config.shaders.options[SH_NROFSHADERS].key, 0);
+		GFX_resetShaders();
+		Config_syncFrontend(config.frontend.options[FE_OPT_EFFECT].key, EFFECT_GRID);
+		Config_syncFrontend(config.frontend.options[FE_OPT_SHARPNESS].key, 1); // LINEAR
+	}
+	renderer.dst_p = 0;
+	if (save_pref) BrickedDisplay_saveGamePrefs();
+}
+
+void BrickedDisplay_loadGamePrefs(void) {
+	BrickedDisplay_loadFFSpeed();
+	if (!game.path[0]) return;
+	FILE* f = fopen(BRICKED_DISPLAY_PREFS_FILE, "r");
+	if (!f) return;
+	char line[320];
+	while (fgets(line, sizeof(line), f)) {
+		trimTrailingNewlines(line);
+		char* t1 = strchr(line, '\t');
+		if (!t1) continue;
+		*t1 = '\0';
+		if (strcmp(line, game.path) == 0) {
+			int p = 0, sc = 0, ov = 0;
+			if (sscanf(t1 + 1, "%d %d %d", &p, &sc, &ov) == 3) {
+				if (sc >= 0 && sc < config.frontend.options[FE_OPT_SCALING].count)
+					Config_syncFrontend(config.frontend.options[FE_OPT_SCALING].key, sc);
+				if (ov >= 0 && ov < config.frontend.options[FE_OPT_OVERLAY].count)
+					Config_syncFrontend(config.frontend.options[FE_OPT_OVERLAY].key, ov);
+				BrickedDisplay_applyPreset(p, 0);
+			}
+			break;
+		}
+	}
+	fclose(f);
+}
+
+void BrickedDisplay_cyclePreset(void) {
+	BrickedDisplay_applyPreset((bricked_display_preset + 1) % BRICKED_PRESET_COUNT, 1);
+	char msg[48];
+	snprintf(msg, sizeof(msg), "Look: %s", BrickedDisplay_getPresetName(bricked_display_preset));
+	BrickedUI_showToast(msg, 0x22A062);
+}
+
+void BrickedDisplay_cycleScaling(void) {
+	static const int scale_cycle[3] = { SCALE_NATIVE, SCALE_ASPECT, SCALE_FULLSCREEN };
+	int ci = 0;
+	for (int k = 0; k < 3; k++) if (scale_cycle[k] == screen_scaling) { ci = k; break; }
+	int next_sc = scale_cycle[(ci + 1) % 3];
+	Config_syncFrontend(config.frontend.options[FE_OPT_SCALING].key, next_sc);
+	BrickedDisplay_saveGamePrefs();
+	const char* sn = (next_sc == SCALE_NATIVE) ? "Native (Bezel)" : ((next_sc == SCALE_ASPECT) ? "Aspect" : "Fullscreen");
+	char msg[48];
+	snprintf(msg, sizeof(msg), "Scale: %s", sn);
+	BrickedUI_showToast(msg, 0x4A90E2);
+}
+
+// ---------------------------------------------------------------------------
+// Revamped Intuitive In-Game Display Menu (replaces manual Frontend + Shaders)
+// ---------------------------------------------------------------------------
+static int OptionDisplay_optionChanged(MenuList* list, int i) {
+	MenuItem* item = &list->items[i];
+	if (i == 0) {
+		BrickedDisplay_applyPreset(item->value, 1);
+	} else if (i == 1) {
+		Config_syncFrontend(config.frontend.options[FE_OPT_SCALING].key, item->value);
+		BrickedDisplay_saveGamePrefs();
+	} else if (i == 2) {
+		Config_syncFrontend(config.frontend.options[FE_OPT_OVERLAY].key, item->value);
+		BrickedDisplay_saveGamePrefs();
+	} else if (i == 3) {
+		BrickedDisplay_saveFFSpeed(item->value);
+	} else if (i == 4) {
+		Config_syncFrontend(config.frontend.options[FE_OPT_REWIND_ENABLE].key, item->value);
+	} else if (i == 5) {
+		Config_syncFrontend(config.frontend.options[FE_OPT_OVERCLOCK].key, item->value);
+	} else if (i == 6) {
+		Config_syncFrontend(config.frontend.options[FE_OPT_DEBUG].key, item->value);
+	}
+	return MENU_CALLBACK_NOP;
+}
+
+static MenuList OptionDisplay_menu = {
+	.type = MENU_VAR,
+	.on_change = OptionDisplay_optionChanged,
+	.items = NULL,
+};
+
+int OptionDisplay_openMenu(MenuList* list, int i) {
+	(void)list; (void)i;
+	static MenuItem items[8];
+	memset(items, 0, sizeof(items));
+
+	items[0].name = "Screen Look";
+	items[0].desc = "Pick an instant LCD look (saved per-game)";
+	items[0].value = bricked_display_preset;
+	items[0].values = bricked_preset_labels;
+
+	items[1].name = "Screen Size";
+	items[1].desc = "Native 4x shows bezel; Aspect/Full hides bezel";
+	items[1].value = screen_scaling;
+	items[1].values = config.frontend.options[FE_OPT_SCALING].labels;
+
+	items[2].name = "Bezel Style";
+	items[2].desc = "Frame overlay shown in Native scaling";
+	items[2].value = overlay;
+	items[2].values = config.frontend.options[FE_OPT_OVERLAY].labels;
+
+	items[3].name = "Max FF Speed";
+	items[3].desc = "Persistent fast-forward speed cap";
+	items[3].value = max_ff_speed;
+	items[3].values = config.frontend.options[FE_OPT_MAXFF].labels;
+
+	items[4].name = "Rewind";
+	items[4].desc = "Hold L2 in-game to rewind";
+	items[4].value = config.frontend.options[FE_OPT_REWIND_ENABLE].value;
+	items[4].values = config.frontend.options[FE_OPT_REWIND_ENABLE].labels;
+
+	items[5].name = "CPU Speed";
+	items[5].desc = "Auto recommended for battery & thermals";
+	items[5].value = overclock;
+	items[5].values = config.frontend.options[FE_OPT_OVERCLOCK].labels;
+
+	items[6].name = "Debug HUD";
+	items[6].desc = "Show live FPS & CPU telemetry";
+	items[6].value = show_debug;
+	items[6].values = config.frontend.options[FE_OPT_DEBUG].labels;
+
+	OptionDisplay_menu.items = items;
+	Menu_options(&OptionDisplay_menu);
+	return MENU_CALLBACK_NOP;
+}
+
+// ---------------------------------------------------------------------------
+// Dedicated In-Game Per-Zone Ambient Lights Menu (shared with Home Settings!)
+// ---------------------------------------------------------------------------
+static int OptionAmbient_optionChanged(MenuList* list, int i) {
+	MenuItem* item = &list->items[i];
+	if (i == 0 || i == 2 || i == 4) {
+		int z = i / 2;
+		BrickedUI_setZoneLedMode(z, item->value);
+	} else if (i == 1 || i == 3 || i == 5) {
+		int z = (i - 1) / 2;
+		BrickedUI_setZoneLedBrightness(z, (item->value + 1) * 20);
+	} else if (i == 6) {
+		BrickedUI_setLedCuesEnabled(item->value);
+	}
+	int chg = 0, bat = 100;
+	PLAT_getBatteryStatusFine(&chg, &bat);
+	BrickedUI_syncLED(0, 0, bat);
+	return MENU_CALLBACK_NOP;
+}
+
+static MenuList OptionAmbient_menu = {
+	.type = MENU_VAR,
+	.on_change = OptionAmbient_optionChanged,
+	.items = NULL,
+};
+
+int OptionAmbient_openMenu(MenuList* list, int i) {
+	(void)list; (void)i;
+	static MenuItem items[8];
+	memset(items, 0, sizeof(items));
+
+	items[0].name = "Top Bar LED";
+	items[0].desc = "Top & back ambient light bar mode";
+	items[0].value = BrickedUI_getZoneLedMode(0);
+	items[0].values = bricked_led_mode_labels;
+
+	items[1].name = "Top Bar Brt";
+	items[1].desc = "Top & back bar brightness (persistent)";
+	items[1].value = (BrickedUI_getZoneLedBrightness(0) / 20) - 1;
+	if (items[1].value < 0) items[1].value = 0; if (items[1].value > 4) items[1].value = 4;
+	items[1].values = bricked_led_brt_labels;
+
+	items[2].name = "Triggers LED";
+	items[2].desc = "L/R shoulder trigger LED mode";
+	items[2].value = BrickedUI_getZoneLedMode(1);
+	items[2].values = bricked_led_mode_labels;
+
+	items[3].name = "Triggers Brt";
+	items[3].desc = "L/R shoulder trigger brightness";
+	items[3].value = (BrickedUI_getZoneLedBrightness(1) / 20) - 1;
+	if (items[3].value < 0) items[3].value = 0; if (items[3].value > 4) items[3].value = 4;
+	items[3].values = bricked_led_brt_labels;
+
+	items[4].name = "FN Keys LED";
+	items[4].desc = "FN1 / FN2 front key LED mode";
+	items[4].value = BrickedUI_getZoneLedMode(2);
+	items[4].values = bricked_led_mode_labels;
+
+	items[5].name = "FN Keys Brt";
+	items[5].desc = "FN1 / FN2 key brightness";
+	items[5].value = (BrickedUI_getZoneLedBrightness(2) / 20) - 1;
+	if (items[5].value < 0) items[5].value = 0; if (items[5].value > 4) items[5].value = 4;
+	items[5].values = bricked_led_brt_labels;
+
+	items[6].name = "LED Status Cues";
+	items[6].desc = "Flash triggers on Save/Load & pulse on low battery";
+	items[6].value = BrickedUI_getLedCuesEnabled();
+	items[6].values = onoff_labels;
+
+	OptionAmbient_menu.items = items;
+	Menu_options(&OptionAmbient_menu);
+	return MENU_CALLBACK_NOP;
+}
+
 static int OptionFrontend_optionChanged(MenuList* list, int i) {
 	MenuItem* item = &list->items[i];
 	Config_syncFrontend(item->key, item->value);
@@ -57,44 +408,7 @@ static MenuList OptionFrontend_menu = {
 	.items = NULL,
 };
 int OptionFrontend_openMenu(MenuList* list, int i) {
-	if (OptionFrontend_menu.items==NULL) {
-		// TODO: where do I free this? I guess I don't :sweat_smile:
-		if (!config.frontend.enabled_count) {
-			int enabled_count = 0;
-			for (int i=0; i<config.frontend.count; i++) {
-				if (!config.frontend.options[i].lock) enabled_count += 1;
-			}
-			config.frontend.enabled_count = enabled_count;
-			config.frontend.enabled_options = calloc(enabled_count+1, sizeof(Option*));
-			int j = 0;
-			for (int i=0; i<config.frontend.count; i++) {
-				Option* item = &config.frontend.options[i];
-				if (item->lock) continue;
-				config.frontend.enabled_options[j] = item;
-				j += 1;
-			}
-		}
-		OptionFrontend_menu.items = calloc(config.frontend.enabled_count+1, sizeof(MenuItem));
-		for (int j=0; j<config.frontend.enabled_count; j++) {
-			Option* option = config.frontend.enabled_options[j];
-			MenuItem* item = &OptionFrontend_menu.items[j];
-			item->key = option->key;
-			item->name = option->name;
-			item->desc = option->desc;
-			item->value = option->value;
-			item->values = option->labels;
-		}
-	}
-	else {
-		// update values
-		for (int j=0; j<config.frontend.enabled_count; j++) {
-			Option* option = config.frontend.enabled_options[j];
-			MenuItem* item = &OptionFrontend_menu.items[j];
-			item->value = option->value;
-		}
-	}
-	Menu_options(&OptionFrontend_menu);
-	return MENU_CALLBACK_NOP;
+	return OptionDisplay_openMenu(list, i);
 }
 
 static int OptionEmulator_optionChanged(MenuList* list, int i) {

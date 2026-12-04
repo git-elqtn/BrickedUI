@@ -251,57 +251,75 @@ int main(int argc , char* argv[]) {
 	
 	int has_pending_opt_change = 0;
 
-	// then initialize custom  shaders from settings
+	// then initialize custom shaders from settings + per-game BrickedUI Display & FF prefs
 	initShaders();
 	Config_readOptions();
 	applyShaderSettings();
+	BrickedDisplay_loadGamePrefs();
 	int rewind_initialized = Rewind_init(core.serialize_size ? core.serialize_size() : 0);
 	rewind_init_ready = 1;  // Mark setup as attempted, even if rewind init failed, so option changes can retry it later.
 	if (rewind_initialized && core.serialize_size) Rewind_on_state_change();
 	// release config when all is loaded
 	Config_free();
 
-	LOG_info("total startup time %ims\n\n",SDL_GetTicks());
+	uint32_t session_start_ms = SDL_GetTicks();
+	LOG_info("total startup time %ims\n\n", session_start_ms);
 	
 	// we started in performance mode, now reset to the desired mode
 	// if the config didn't specify the desired cpu speed, the default is 0 = auto
 	setOverclock(overclock);
 
+	uint32_t last_led_sync_ms = 0;
 	while (!quit) {
 		GFX_startFrame();
+		uint32_t now_ms = SDL_GetTicks();
 
 		run_frame();
 		
 		// Process RetroAchievements for this frame
 		RA_doFrame();
 		
-		// Update and render notifications overlay
-		Notification_update(SDL_GetTicks());
+		// Update notifications overlay
+		Notification_update(now_ms);
 		
-		// Poll for volume/brightness/colortemp changes and show system indicators
+		// Poll for volume/brightness changes and render Hammer Metal Layer-5 HUD + Micro-Toasts
 		{
 			static int last_volume = -1;
 			static int last_brightness = -1;
-			static int last_colortemp = -1;
+			static int live_hud_mode = 0;
+			static uint32_t live_hud_until = 0;
 			
 			int cur_volume = GetVolume();
 			int cur_brightness = GetBrightness();
-			int cur_colortemp = GetColortemp();
 			
 			if (last_volume == -1) {
-				// First frame - just initialize cached values, don't show indicator
 				last_volume = cur_volume;
 				last_brightness = cur_brightness;
-				last_colortemp = cur_colortemp;
 			} else {
-				// BrickedUI: suppress stock NextUI rounded system indicator pills in-game
-				if (cur_volume != last_volume) last_volume = cur_volume;
-				if (cur_brightness != last_brightness) last_brightness = cur_brightness;
-				if (cur_colortemp != last_colortemp) last_colortemp = cur_colortemp;
+				if (cur_brightness != last_brightness) {
+					last_brightness = cur_brightness;
+					live_hud_mode = 1;
+					live_hud_until = now_ms + 1800;
+				}
+				if (cur_volume != last_volume) {
+					last_volume = cur_volume;
+					live_hud_mode = 2;
+					live_hud_until = now_ms + 1800;
+				}
+			}
+			if (live_hud_mode && now_ms >= live_hud_until) live_hud_mode = 0;
+			if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume)) {
+				Notification_renderToLayer(5);
 			}
 		}
-		
-		Notification_renderToLayer(5);  // Always call - handles cleanup when inactive
+
+		// Sync persistent per-zone Ambient Lights + LED cues every 500ms
+		if (last_led_sync_ms == 0 || now_ms - last_led_sync_ms >= 500) {
+			last_led_sync_ms = now_ms;
+			int is_chg = 0, bat_pct = 100;
+			PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
+			BrickedUI_syncLED(0, 0, bat_pct);
+		}
 
 		if (has_pending_opt_change) {
 			has_pending_opt_change = 0;
@@ -326,24 +344,40 @@ int main(int argc , char* argv[]) {
 
 		hdmimon();
 	}
+	// Record session playtime for Home & Save State Grid
+	{
+		uint32_t elapsed_s = (SDL_GetTicks() - session_start_ms) / 1000;
+		if (elapsed_s > 0) BrickedUI_addPlaytime(game.path, elapsed_s);
+	}
 	if (bricked_shrink_exit) {
+		// Two-stage Shrink-to-Home: instant 180ms power-off collapse -> flush save state -> shrink into dock!
 		int cw, ch;
 		unsigned char* pixels = GFX_GL_screenCapture(&cw, &ch);
+		SDL_Surface* converted = NULL;
 		if (pixels) {
 			renderer.dst = pixels;
 			SDL_Surface* rawSurface = SDL_CreateRGBSurfaceWithFormatFrom(
 				pixels, cw, ch, 32, cw * 4, SDL_PIXELFORMAT_ABGR8888
 			);
-			SDL_Surface* converted = SDL_ConvertSurfaceFormat(rawSurface, screen->format->format, 0);
+			converted = SDL_ConvertSurfaceFormat(rawSurface, screen->format->format, 0);
 			SDL_FreeSurface(rawSurface);
 			free(pixels);
-			if (converted) {
-				SND_overrideMute(1);
-				BrickedUI_init();
-				BrickedUI_playShrinkAnim(screen, converted, BRICKED_VIEW_LIST, 0);
-				BrickedUI_quit();
-				SDL_FreeSurface(converted);
-			}
+		}
+		SND_overrideMute(1);
+		GFX_clearLayers(LAYER_ALL);
+		if (screen->w != DEVICE_WIDTH || screen->h != DEVICE_HEIGHT) {
+			screen = GFX_resize(DEVICE_WIDTH, DEVICE_HEIGHT, DEVICE_PITCH);
+		}
+		// Stage 1: Instant GBA/CRT switch-off collapse BEFORE heavy state flush
+		BrickedUI_playPowerOffCollapse(screen, converted);
+		// Flush save state + screenshot cleanly behind the dark screen
+		newScreenshot = 1;
+		Menu_saveState();
+		putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
+		// Stage 2: Smooth shrink into the Home paused dock
+		if (converted) {
+			BrickedUI_playShrinkAnim(screen, converted, BRICKED_VIEW_LIST, 0);
+			SDL_FreeSurface(converted);
 		}
 	}
 	

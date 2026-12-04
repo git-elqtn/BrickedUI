@@ -60,10 +60,12 @@ typedef struct {
 
 typedef struct {
 	int open;
-	int tab;       // 0=Display, 1=System, 2=Wi-Fi, 3=BT, 4=Scrape
+	int tab;       // 0=Display, 1=System, 2=Wi-Fi, 3=BT, 4=Tools
 	int idx;       // cursor row in active tab
 	int sub_mode;  // 0=main hub, 1=wifi scan list, 2=pixel keyboard, 3=bt scan/paired list
 	float slide;   // 0..1 smooth slide-in
+	float tab_anim; // smooth tab indicator x interpolation
+	float sel_anim; // smooth row cursor interpolation
 	int brightness; // 0..10
 	int colortemp;  // 0..40
 	int volume;     // 0..20
@@ -88,6 +90,10 @@ typedef struct {
 	// Bluetooth
 	int bt_on;
 	int bt_connected;
+	// Tools list (Tab 4: Scan & Scrape + all /Tools/<PLATFORM>/*.pak)
+	char tool_names[BRICKED_SCAN_MAX][48];
+	char tool_paths[BRICKED_SCAN_MAX][256];
+	int  tool_count;
 	// Inline Wi-Fi / BT scanner list
 	char scan_names[BRICKED_SCAN_MAX][64];
 	char scan_meta[BRICKED_SCAN_MAX][32];
@@ -111,8 +117,10 @@ void BrickedUI_quit(void);
 void BrickedUI_audioQuit(void);
 void BrickedUI_invalidateBezel(void);
 
-// Hammer Metal 240x160 Volume / Brightness HUD (replaces stock NextUI pill)
+// Hammer Metal 240x160 Volume / Brightness HUD & Hotkey Micro-Toast
 void BrickedUI_setHud(int show_setting, int brightness, int volume);
+void BrickedUI_showToast(const char* msg, uint32_t accent_hex);
+void BrickedUI_clearSlotCache(void);
 
 // Pre-baked synthesized UI SFX (zero per-press math/allocs)
 void BrickedUI_playSFX(BrickedSfxId sfx);
@@ -124,12 +132,26 @@ BrickedThemeId BrickedUI_getTheme(void);
 void BrickedUI_cycleTheme(void);
 const char* BrickedUI_getThemeName(BrickedThemeId id);
 
-// Persistent TrimUI Brick Ambient RGB Lights (0=Off, 1=Theme, 2=Breath, 3=Rainbow, 4=Warm)
+// Persistent TrimUI Brick Ambient RGB Lights (Global + Per-Zone: 0=Bar, 1=Triggers, 2=FN Keys)
+typedef enum {
+	BRICKED_LED_ZONE_BAR = 0,
+	BRICKED_LED_ZONE_LR  = 1,
+	BRICKED_LED_ZONE_FN  = 2,
+	BRICKED_LED_ZONE_COUNT = 3
+} BrickedLedZone;
+
 int  BrickedUI_getLedMode(void);
 void BrickedUI_setLedMode(int mode);
 const char* BrickedUI_getLedModeName(int mode);
 int  BrickedUI_getLedBrightness(void);
 void BrickedUI_setLedBrightness(int pct);
+int  BrickedUI_getZoneLedMode(int zone);
+void BrickedUI_setZoneLedMode(int zone, int mode);
+int  BrickedUI_getZoneLedBrightness(int zone);
+void BrickedUI_setZoneLedBrightness(int zone, int pct);
+int  BrickedUI_getLedCuesEnabled(void);
+void BrickedUI_setLedCuesEnabled(int enabled);
+void BrickedUI_flashLedCue(uint32_t rgb, int duration_ms);
 
 // Persistent Favorites (bricked_favorites.txt)
 int  BrickedUI_isFavorite(const char* rom_path);
@@ -139,8 +161,16 @@ const char* BrickedUI_getFavoritePath(int idx);
 
 // Persistent per-game status tags (Playing / Beaten / Backlog)
 BrickedStatusTag BrickedUI_getStatusTag(const char* rom_path);
+void BrickedUI_setStatusTag(const char* rom_path, BrickedStatusTag tag);
 BrickedStatusTag BrickedUI_cycleStatusTag(const char* rom_path);
 const char* BrickedUI_statusTagLabel(BrickedStatusTag tag);
+int  BrickedUI_getStatusCount(BrickedStatusTag tag);
+const char* BrickedUI_getStatusPathByTag(BrickedStatusTag tag, int idx);
+
+// Persistent per-game Playtime tracker (bricked_playtime.txt)
+uint32_t BrickedUI_getPlaytime(const char* rom_path);
+void     BrickedUI_addPlaytime(const char* rom_path, uint32_t secs);
+void     BrickedUI_formatPlaytime(uint32_t secs, char* buf, size_t sz);
 
 // TrimUI Brick Hammer hardware RGB LED sync (throttled on change)
 void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct);
@@ -151,14 +181,15 @@ void BrickedUI_onViewSwitch(int selected);
 void BrickedUI_onSlotsOpen(void);
 int  BrickedUI_isAnimating(void);
 
-// Blocking 60Hz tactile transition sequences (launch / shrink / resume)
+// Blocking 60Hz tactile transition sequences (launch / switch-off / shrink / resume)
 void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
                               int cart_mode, int slot_num);
+void BrickedUI_playPowerOffCollapse(SDL_Surface* target, SDL_Surface* game_frame);
 void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
                               BrickedViewMode view_mode, int expanding);
 
 // Renders the exact 240x160 Hammer Metal UI (List or Shelf + L/R Header Tabs
-// + Save States or 4-tab Settings Hub + HUD) at exact 4x AGB-001 LCD + GBA Bezel.
+// + Save States 2x4 Grid or 5-tab Settings Hub + HUD + Micro-Toast) at exact 4x AGB-001 LCD + GBA Bezel.
 void BrickedUI_renderHome(SDL_Surface* target,
                           BrickedViewMode view_mode,
                           const char** tab_names,
@@ -175,6 +206,16 @@ void BrickedUI_renderHome(SDL_Surface* target,
                           int slot_idx,
                           BrickedSettingsState* cfg,
                           int battery_pct);
+
+// Renders standalone 2x4 Save States Grid (used by both Home and In-Game Save/Load)
+void BrickedUI_renderSaveGrid(SDL_Surface* target,
+                              SDL_Surface* bg_frame,
+                              const char* emu_name,
+                              const char* rom_file,
+                              const char* rom_path,
+                              const char* title,
+                              int slot_idx,
+                              int is_save_mode);
 
 // Renders the 240x160 Hammer Metal In-Game Pause Menu
 void BrickedUI_renderPauseMenu(SDL_Surface* target,
@@ -206,6 +247,13 @@ void BrickedUI_renderMessageBox(SDL_Surface* target,
                                 const char* message,
                                 const char* btn_key,
                                 const char* btn_label);
+
+// Renders the 2.5s Power Hold modal (Sleep / Restart / Shutdown) in Hammer Metal theme
+void BrickedUI_renderPowerModal(SDL_Surface* target, int selected);
+
+// Live Gameplay HUD & Micro-Toast Overlay (renders onto Layer 5 during active gameplay!)
+// Returns 1 if an overlay was rendered on Layer 5, 0 if hidden/cleared.
+int  BrickedUI_renderLiveOverlayLayer(int layer, int show_setting, int brightness, int volume);
 
 // On-screen keyboard character lookup helper (shared between renderer & input)
 char BrickedUI_kbChar(int shift, int row, int col);
