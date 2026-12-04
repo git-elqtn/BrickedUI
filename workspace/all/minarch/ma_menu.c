@@ -1798,8 +1798,10 @@ void Menu_loop(void) {
 	int count = 0;
 	char** overlayList = config.frontend.options[FE_OPT_OVERLAY].values;
 	while ( overlayList && overlayList[count]) count++;
-	if (overlay >= 0 && overlay < count) {
+	if (screen_scaling == SCALE_NATIVE && overlay >= 0 && overlay < count) {
 		GFX_setOverlay(overlayList[overlay],core.tag);
+	} else {
+		GFX_setOverlay("None",core.tag);
 	}
 
 	GFX_setOffsetX(cfg_screenx);

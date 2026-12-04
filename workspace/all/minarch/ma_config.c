@@ -72,7 +72,17 @@ void Config_syncFrontend(char* key, int value) {
 	int i = -1;
 	if (exactMatch(key,config.frontend.options[FE_OPT_SCALING].key)) {
 		screen_scaling 	= value;
-		
+		// BrickedUI: Only show bezel overlay in Native integer scaling; auto-hide in all other modes
+		{
+			char** overlayList = config.frontend.options[FE_OPT_OVERLAY].values;
+			int count = 0;
+			while (overlayList && overlayList[count]) count++;
+			if (screen_scaling == SCALE_NATIVE && overlay >= 0 && overlay < count) {
+				GFX_setOverlay(overlayList[overlay], core.tag);
+			} else {
+				GFX_setOverlay("None", core.tag);
+			}
+		}
 		renderer.dst_p = 0;
 		i = FE_OPT_SCALING;
 	}
@@ -98,13 +108,12 @@ void Config_syncFrontend(char* key, int value) {
 	else if (exactMatch(key,config.frontend.options[FE_OPT_OVERLAY].key)) {
 		char** overlayList = config.frontend.options[FE_OPT_OVERLAY].values;
 		if (overlayList) {
-			
 			int count = 0;
 			while (overlayList && overlayList[count]) count++;
 			if (value >= 0 && value < count) {
 				LOG_info("minarch: updating overlay - %s\n", overlayList[value]);
-				GFX_setOverlay(overlayList[value], core.tag);
 				overlay = value;
+				GFX_setOverlay(screen_scaling == SCALE_NATIVE ? overlayList[value] : "None", core.tag);
 				renderer.dst_p = 0;
 				i = FE_OPT_OVERLAY;
 			}
@@ -526,6 +535,18 @@ void Config_load(void) {
 	}
 
 	configureAmbientOption();
+	// BrickedUI: Simplify in-game Frontend menu to essential daily-driver options
+	config.frontend.options[FE_OPT_RESAMPLING].lock = 1;
+	config.frontend.options[FE_OPT_AMBIENT].lock = 1;
+	config.frontend.options[FE_OPT_SCREENX].lock = 1;
+	config.frontend.options[FE_OPT_SCREENY].lock = 1;
+	config.frontend.options[FE_OPT_SYNC_REFERENCE].lock = 1;
+	config.frontend.options[FE_OPT_FF_AUDIO].lock = 1;
+	config.frontend.options[FE_OPT_REWIND_BUFFER].lock = 1;
+	config.frontend.options[FE_OPT_REWIND_GRANULARITY].lock = 1;
+	config.frontend.options[FE_OPT_REWIND_COMPRESSION].lock = 1;
+	config.frontend.options[FE_OPT_REWIND_COMPRESSION_ACCEL].lock = 1;
+	config.frontend.options[FE_OPT_REWIND_AUDIO].lock = 1;
 
 	char* system_path = SYSTEM_PATH "/system.cfg";
 	
