@@ -5,19 +5,29 @@
 SDCARD_PATH="${SDCARD_PATH:-/mnt/SDCARD}"
 ROMS_DIR="$SDCARD_PATH/Roms"
 BASE_URL="https://thumbnails.libretro.com"
+SHOW2="$SDCARD_PATH/.system/tg5040/bin/show2.elf"
+LOGO="$SDCARD_PATH/.system/res/logo.png"
 
-say() {
-    if command -v show.elf >/dev/null 2>&1; then
-        show.elf "$1" &
-        SHOW_PID=$!
-    else
-        echo "[BrickedUI Scrape] $1"
+SHOW_PID=""
+clear_say() {
+    if [ -n "$SHOW_PID" ]; then
+        kill "$SHOW_PID" 2>/dev/null
+        wait "$SHOW_PID" 2>/dev/null
+        SHOW_PID=""
     fi
+    killall -9 show2.elf 2>/dev/null
 }
 
-clear_say() {
-    [ -n "$SHOW_PID" ] && kill "$SHOW_PID" 2>/dev/null
-    SHOW_PID=""
+say() {
+    msg="$1"
+    pct="${2:--1}"
+    clear_say
+    if [ -x "$SHOW2" ]; then
+        "$SHOW2" --mode=progress --image="$LOGO" --bgcolor=0x14171C --fontcolor=0xFFFFFF --text="$msg" --progress="$pct" >/dev/null 2>&1 &
+        SHOW_PID=$!
+    else
+        echo "[BrickedUI Scrape] $msg ($pct%)"
+    fi
 }
 
 map_system() {
@@ -37,7 +47,6 @@ map_system() {
 }
 
 url_encode() {
-    # Libretro sanitizes &*/:`<>?\|" to _ and percent-encodes spaces/specials
     printf '%s' "$1" | sed \
         -e 's/[&*\/:`<>?\\|"]/_/g' \
         -e 's/%/%25/g' \
@@ -54,17 +63,52 @@ fetch_png() {
     url="$1"
     out="$2"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 6 --max-time 15 "$url" -o "$out" && [ -s "$out" ]
+        curl -fsSL --connect-timeout 4 --max-time 10 "$url" -o "$out" && [ -s "$out" ]
     else
-        wget -q -T 15 -O "$out" "$url" && [ -s "$out" ]
+        wget -q -T 10 -O "$out" "$url" && [ -s "$out" ]
     fi
 }
 
-NEW_FOUND=0
+say "Checking Wi-Fi & scanning ROMs..." 0
+
+# Quick connectivity check so we don't stall on a black screen when offline
+if command -v curl >/dev/null 2>&1; then
+    if ! curl -fsSI --connect-timeout 4 --max-time 6 "$BASE_URL/" >/dev/null 2>&1; then
+        say "No internet — connect Wi-Fi in Settings first" 0
+        sleep 3
+        clear_say
+        exit 1
+    fi
+fi
+
+# Count total missing artworks first for real progress percentage
+TOTAL_NEW=0
+for sys_dir in "$ROMS_DIR"/*; do
+    [ -d "$sys_dir" ] || continue
+    [ -n "$(map_system "$(basename "$sys_dir")")" ] || continue
+    media_dir="$sys_dir/.media"
+    for rom in "$sys_dir"/*; do
+        [ -f "$rom" ] || continue
+        fname="$(basename "$rom")"
+        case "$fname" in
+            .*|*.txt|*.xml|*.png|*.jpg|*.sav|*.srm) continue ;;
+        esac
+        base="${fname%.*}"
+        [ -f "$media_dir/$base.png" ] && continue
+        TOTAL_NEW=$((TOTAL_NEW + 1))
+    done
+done
+
+if [ "$TOTAL_NEW" -eq 0 ]; then
+    say "All games already have box art!" 100
+    sleep 2
+    clear_say
+    exit 0
+fi
+
+DONE=0
 SCRAPED=0
 FAILED=0
-
-say "Scanning ROM folders for new games..."
 
 for sys_dir in "$ROMS_DIR"/*; do
     [ -d "$sys_dir" ] || continue
@@ -86,9 +130,9 @@ for sys_dir in "$ROMS_DIR"/*; do
         art_path="$media_dir/$base.png"
         [ -f "$art_path" ] && continue
 
-        NEW_FOUND=$((NEW_FOUND + 1))
-        clear_say
-        say "Scraping ($NEW_FOUND): $base"
+        DONE=$((DONE + 1))
+        PCT=$((DONE * 100 / TOTAL_NEW))
+        say "Scraping $DONE/$TOTAL_NEW: $base" "$PCT"
 
         enc_name="$(url_encode "$base")"
         tmp_png="$art_path.tmp"
@@ -103,8 +147,7 @@ for sys_dir in "$ROMS_DIR"/*; do
     done
 done
 
-clear_say
-say "Scan complete: $SCRAPED scraped, $FAILED missing ($NEW_FOUND new)"
+say "Done! $SCRAPED scraped, $FAILED missing" 100
 sleep 2
 clear_say
 exit 0
