@@ -2489,24 +2489,43 @@ typedef struct {
 	SDL_mutex* mtx;
 } BrickedScrapeCtx;
 
-static const char* brickedMapLibretroSystem(const char* emu) {
-	if (!emu || !emu[0]) return NULL;
-	if (strcasecmp(emu, "GBA") == 0 || strcasecmp(emu, "MGBA") == 0) return "Nintendo - Game Boy Advance";
-	if (strcasecmp(emu, "GB") == 0) return "Nintendo - Game Boy";
-	if (strcasecmp(emu, "GBC") == 0) return "Nintendo - Game Boy Color";
-	if (strcasecmp(emu, "NES") == 0 || strcasecmp(emu, "FC") == 0) return "Nintendo - Nintendo Entertainment System";
-	if (strcasecmp(emu, "SNES") == 0 || strcasecmp(emu, "SFC") == 0) return "Nintendo - Super Nintendo Entertainment System";
-	if (strcasecmp(emu, "MD") == 0 || strcasecmp(emu, "GEN") == 0) return "Sega - Mega Drive - Genesis";
-	if (strcasecmp(emu, "PS") == 0 || strcasecmp(emu, "PSX") == 0) return "Sony - PlayStation";
-	if (strcasecmp(emu, "PCE") == 0) return "NEC - PC Engine - TurboGrafx 16";
-	if (strcasecmp(emu, "GG") == 0) return "Sega - Game Gear";
-	if (strcasecmp(emu, "SMS") == 0) return "Sega - Master System - Mark III";
-	if (strcasecmp(emu, "N64") == 0) return "Nintendo - Nintendo 64";
-	if (strcasecmp(emu, "NDS") == 0) return "Nintendo - Nintendo DS";
-	if (strcasecmp(emu, "NGP") == 0 || strcasecmp(emu, "NGPC") == 0) return "SNK - Neo Geo Pocket Color";
-	if (strcasecmp(emu, "WS") == 0 || strcasecmp(emu, "WSC") == 0) return "Bandai - WonderSwan Color";
-	if (strcasecmp(emu, "PICO") == 0) return "PICO-8";
-	if (strcasecmp(emu, "FBA") == 0 || strcasecmp(emu, "MAME") == 0 || strcasecmp(emu, "ARCADE") == 0) return "MAME";
+static const char* brickedMapLibretroSystem(const char* emu, const char* dir_name) {
+	if (emu && emu[0]) {
+		if (strcasecmp(emu, "GBA") == 0 || strcasecmp(emu, "MGBA") == 0 || strcasecmp(emu, "GPSP") == 0) return "Nintendo - Game Boy Advance";
+		if (strcasecmp(emu, "GB") == 0) return "Nintendo - Game Boy";
+		if (strcasecmp(emu, "GBC") == 0) return "Nintendo - Game Boy Color";
+		if (strcasecmp(emu, "NES") == 0 || strcasecmp(emu, "FC") == 0 || strcasecmp(emu, "FDS") == 0) return "Nintendo - Nintendo Entertainment System";
+		if (strcasecmp(emu, "SNES") == 0 || strcasecmp(emu, "SFC") == 0) return "Nintendo - Super Nintendo Entertainment System";
+		if (strcasecmp(emu, "MD") == 0 || strcasecmp(emu, "GEN") == 0 || strcasecmp(emu, "MEGADRIVE") == 0) return "Sega - Mega Drive - Genesis";
+		if (strcasecmp(emu, "PS") == 0 || strcasecmp(emu, "PSX") == 0 || strcasecmp(emu, "PS1") == 0) return "Sony - PlayStation";
+		if (strcasecmp(emu, "PCE") == 0 || strcasecmp(emu, "TG16") == 0) return "NEC - PC Engine - TurboGrafx 16";
+		if (strcasecmp(emu, "GG") == 0) return "Sega - Game Gear";
+		if (strcasecmp(emu, "SMS") == 0) return "Sega - Master System - Mark III";
+		if (strcasecmp(emu, "N64") == 0) return "Nintendo - Nintendo 64";
+		if (strcasecmp(emu, "NDS") == 0 || strcasecmp(emu, "DS") == 0) return "Nintendo - Nintendo DS";
+		if (strcasecmp(emu, "NGP") == 0 || strcasecmp(emu, "NGPC") == 0) return "SNK - Neo Geo Pocket Color";
+		if (strcasecmp(emu, "WS") == 0 || strcasecmp(emu, "WSC") == 0) return "Bandai - WonderSwan Color";
+		if (strcasecmp(emu, "PICO") == 0 || strcasecmp(emu, "PICO8") == 0) return "PICO-8";
+		if (strcasecmp(emu, "FBA") == 0 || strcasecmp(emu, "FBNEO") == 0 || strcasecmp(emu, "MAME") == 0 || strcasecmp(emu, "ARCADE") == 0) return "MAME";
+	}
+	if (dir_name && dir_name[0]) {
+		char low[128];
+		size_t i = 0;
+		for (; dir_name[i] && i < sizeof(low) - 1; i++) low[i] = (char)tolower((unsigned char)dir_name[i]);
+		low[i] = '\0';
+		if (strstr(low, "advance") || strstr(low, "gba")) return "Nintendo - Game Boy Advance";
+		if (strstr(low, "color") || strstr(low, "gbc")) return "Nintendo - Game Boy Color";
+		if (strstr(low, "game boy") || strstr(low, "gameboy")) return "Nintendo - Game Boy";
+		if (strstr(low, "super nintendo") || strstr(low, "snes") || strstr(low, "sfc")) return "Nintendo - Super Nintendo Entertainment System";
+		if (strstr(low, "nes") || strstr(low, "famicom")) return "Nintendo - Nintendo Entertainment System";
+		if (strstr(low, "playstation") || strstr(low, "psx") || strstr(low, "ps1")) return "Sony - PlayStation";
+		if (strstr(low, "genesis") || strstr(low, "mega drive")) return "Sega - Mega Drive - Genesis";
+		if (strstr(low, "game gear")) return "Sega - Game Gear";
+		if (strstr(low, "master system")) return "Sega - Master System - Mark III";
+		if (strstr(low, "nintendo 64") || strstr(low, "n64")) return "Nintendo - Nintendo 64";
+		if (strstr(low, "nintendo ds") || strstr(low, "nds")) return "Nintendo - Nintendo DS";
+		if (strstr(low, "pc engine") || strstr(low, "turbografx")) return "NEC - PC Engine - TurboGrafx 16";
+	}
 	return NULL;
 }
 
@@ -2526,6 +2545,58 @@ static void brickedUrlEncode(const char* in, char* out, size_t out_sz) {
 	out[j] = '\0';
 }
 
+static int brickedHexVal(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+static void brickedUrlDecode(const char* in, char* out, size_t out_sz) {
+	size_t j = 0;
+	for (size_t i = 0; in[i] && j + 1 < out_sz; i++) {
+		if (in[i] == '%' && in[i + 1] && in[i + 2]) {
+			int hi = brickedHexVal(in[i + 1]);
+			int lo = brickedHexVal(in[i + 2]);
+			if (hi >= 0 && lo >= 0) {
+				out[j++] = (char)((hi << 4) | lo);
+				i += 2;
+				continue;
+			}
+		}
+		out[j++] = in[i];
+	}
+	out[j] = '\0';
+}
+
+static void brickedShellEscape(const char* in, char* out, size_t out_sz) {
+	size_t j = 0;
+	for (size_t i = 0; in[i] && j + 5 < out_sz; i++) {
+		if (in[i] == '\'') {
+			out[j++] = '\''; out[j++] = '\\'; out[j++] = '\''; out[j++] = '\'';
+		} else {
+			out[j++] = in[i];
+		}
+	}
+	out[j] = '\0';
+}
+
+static int brickedHttpDownload(const char* url, const char* out_path, int timeout_s, int use_curl) {
+	char e_url[1024], e_out[640], cmd[2048];
+	brickedShellEscape(url, e_url, sizeof(e_url));
+	brickedShellEscape(out_path, e_out, sizeof(e_out));
+	if (use_curl) {
+		snprintf(cmd, sizeof(cmd),
+		         "curl -k -L -s -f --connect-timeout 8 --max-time %d '%s' -o '%s' >/dev/null 2>&1",
+		         timeout_s, e_url, e_out);
+	} else {
+		snprintf(cmd, sizeof(cmd),
+		         "wget --no-check-certificate -q -T %d -O '%s' '%s' >/dev/null 2>&1",
+		         timeout_s, e_out, e_url);
+	}
+	return (system(cmd) == 0);
+}
+
 static int brickedIsValidPng(const char* path) {
 	FILE* f = fopen(path, "rb");
 	if (!f) return 0;
@@ -2535,20 +2606,288 @@ static int brickedIsValidPng(const char* path) {
 	return (n == 8 && hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G');
 }
 
+// Normalize a ROM or Libretro thumbnail title into lowercase ASCII tokens (strips numbering, (), [], accents)
+static void brickedNormalizeTitle(const char* in, char* out_norm, size_t norm_sz, char* out_compact, size_t comp_sz) {
+	const char* p = in;
+	// Strip leading ROM numbering like "0123 - ", "12. ", "004_"
+	if (isdigit((unsigned char)p[0])) {
+		const char* q = p;
+		while (isdigit((unsigned char)*q)) q++;
+		if (q - p <= 5) {
+			while (*q == ' ') q++;
+			if (*q == '-' || *q == '.' || *q == '_') {
+				q++;
+				while (*q == ' ' || *q == '-') q++;
+				if (*q) p = q;
+			}
+		}
+	}
+
+	size_t nj = 0, cj = 0;
+	int in_paren = 0, in_brack = 0, prev_space = 1;
+	for (; *p; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (c == '(') { in_paren++; continue; }
+		if (c == ')') { if (in_paren > 0) in_paren--; continue; }
+		if (c == '[') { in_brack++; continue; }
+		if (c == ']') { if (in_brack > 0) in_brack--; continue; }
+		if (in_paren || in_brack) continue;
+
+		// Fold common UTF-8 Latin-1 accents (e.g. Pokémon -> pokemon)
+		if (c == 0xC3 && p[1]) {
+			unsigned char n = (unsigned char)p[1];
+			char folded = 0;
+			if ((n >= 0x80 && n <= 0x85) || (n >= 0xA0 && n <= 0xA5)) folded = 'a';
+			else if ((n >= 0x88 && n <= 0x8B) || (n >= 0xA8 && n <= 0xAB)) folded = 'e';
+			else if ((n >= 0x8C && n <= 0x8F) || (n >= 0xAC && n <= 0xAF)) folded = 'i';
+			else if ((n >= 0x92 && n <= 0x96) || (n >= 0xB2 && n <= 0xB6)) folded = 'o';
+			else if ((n >= 0x99 && n <= 0x9C) || (n >= 0xB9 && n <= 0xBC)) folded = 'u';
+			else if (n == 0x91 || n == 0xB1) folded = 'n';
+			else if (n == 0x87 || n == 0xA7) folded = 'c';
+			p++;
+			if (folded) {
+				if (nj + 1 < norm_sz) out_norm[nj++] = folded;
+				if (cj + 1 < comp_sz) out_compact[cj++] = folded;
+				prev_space = 0;
+			}
+			continue;
+		}
+		// Ignore apostrophes so "Yoshi's" and "Yoshis" match cleanly
+		if (c == '\'' || (c == 0xE2 && (unsigned char)p[1] == 0x80 && (unsigned char)p[2] == 0x99)) {
+			if (c == 0xE2) p += 2;
+			continue;
+		}
+		if (isalnum(c)) {
+			char lc = (char)tolower(c);
+			if (nj + 1 < norm_sz) out_norm[nj++] = lc;
+			if (cj + 1 < comp_sz) out_compact[cj++] = lc;
+			prev_space = 0;
+		} else if (!prev_space) {
+			if (nj + 1 < norm_sz) out_norm[nj++] = ' ';
+			prev_space = 1;
+		}
+	}
+	if (nj > 0 && out_norm[nj - 1] == ' ') nj--;
+	out_norm[nj] = '\0';
+	out_compact[cj] = '\0';
+}
+
+static void brickedCleanStemForUrl(const char* in, char* out, size_t out_sz) {
+	const char* p = in;
+	if (isdigit((unsigned char)p[0])) {
+		const char* q = p;
+		while (isdigit((unsigned char)*q)) q++;
+		if (q - p <= 5) {
+			while (*q == ' ') q++;
+			if (*q == '-' || *q == '.' || *q == '_') {
+				q++;
+				while (*q == ' ' || *q == '-') q++;
+				if (*q) p = q;
+			}
+		}
+	}
+	size_t j = 0;
+	int in_p = 0, in_b = 0;
+	for (; *p && j + 1 < out_sz; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (c == '(') { in_p++; continue; }
+		if (c == ')') { if (in_p > 0) in_p--; continue; }
+		if (c == '[') { in_b++; continue; }
+		if (c == ']') { if (in_b > 0) in_b--; continue; }
+		if (in_p || in_b) continue;
+		if (c == 0xC3 && p[1]) {
+			unsigned char n = (unsigned char)p[1];
+			p++;
+			if ((n >= 0xA8 && n <= 0xAB)) out[j++] = 'e';
+			else if ((n >= 0x88 && n <= 0x8B)) out[j++] = 'E';
+			continue;
+		}
+		out[j++] = (char)c;
+	}
+	while (j > 0 && out[j - 1] == ' ') j--;
+	out[j] = '\0';
+}
+
+static int brickedRegionScore(const char* decoded, int want_japan) {
+	int s = 0;
+	if (strstr(decoded, "(USA)") || strstr(decoded, "(USA,")) s += 12;
+	else if (strstr(decoded, "(World)")) s += 10;
+	else if (strstr(decoded, "(Europe)")) s += 6;
+	else if (strstr(decoded, "(Japan)")) s += (want_japan ? 14 : -4);
+	else if (strstr(decoded, "(Korea)") || strstr(decoded, "(China)") || strstr(decoded, "(Taiwan)")) s -= 5;
+	if (strstr(decoded, "(Beta") || strstr(decoded, "(Proto") || strstr(decoded, "(Demo") || strstr(decoded, "(Sample")) s -= 12;
+	if (strstr(decoded, "(Virtual Console)") || strstr(decoded, "(Switch Online)")) s -= 6;
+	return s;
+}
+
+typedef struct {
+	char* href;
+	char* norm;
+	char* compact;
+	int   is_japan;
+	int   reg_score;
+} BrickedIdxEntry;
+
+typedef struct {
+	BrickedIdxEntry* entries;
+	int count;
+	int cap;
+} BrickedIdx;
+
+static void brickedIdxFree(BrickedIdx* idx) {
+	for (int i = 0; i < idx->count; i++) {
+		free(idx->entries[i].href);
+		free(idx->entries[i].norm);
+		free(idx->entries[i].compact);
+	}
+	free(idx->entries);
+	idx->entries = NULL;
+	idx->count = 0;
+	idx->cap = 0;
+}
+
+static int brickedIdxLoad(BrickedIdx* idx, const char* enc_sys, int use_curl) {
+	brickedIdxFree(idx);
+	const char* idx_file = "/tmp/bricked_idx.html";
+	char url[512];
+	snprintf(url, sizeof(url), "https://thumbnails.libretro.com/%s/Named_Boxarts/", enc_sys);
+	if (!brickedHttpDownload(url, idx_file, 25, use_curl)) return 0;
+
+	FILE* f = fopen(idx_file, "rb");
+	if (!f) return 0;
+	char line[2048];
+	while (fgets(line, sizeof(line), f)) {
+		char* p = line;
+		while ((p = strstr(p, "href=\"")) != NULL) {
+			p += 6;
+			char* end = strchr(p, '"');
+			if (!end) break;
+			size_t len = (size_t)(end - p);
+			if (len > 4 && len < 480 && strncasecmp(end - 4, ".png", 4) == 0 && p[0] != '/' && strstr(p, "://") == NULL) {
+				char href[512], dec[512], norm[256], comp[256];
+				memcpy(href, p, len);
+				href[len] = '\0';
+				brickedUrlDecode(href, dec, sizeof(dec));
+				// Strip .png before normalizing
+				size_t dlen = strlen(dec);
+				if (dlen > 4 && strcasecmp(dec + dlen - 4, ".png") == 0) dec[dlen - 4] = '\0';
+				brickedNormalizeTitle(dec, norm, sizeof(norm), comp, sizeof(comp));
+				if (norm[0]) {
+					if (idx->count >= idx->cap) {
+						int ncap = idx->cap ? idx->cap * 2 : 512;
+						BrickedIdxEntry* ne = realloc(idx->entries, sizeof(BrickedIdxEntry) * (size_t)ncap);
+						if (!ne) break;
+						idx->entries = ne;
+						idx->cap = ncap;
+					}
+					BrickedIdxEntry* e = &idx->entries[idx->count++];
+					e->href = strdup(href);
+					e->norm = strdup(norm);
+					e->compact = strdup(comp);
+					e->is_japan = (strstr(dec, "(Japan)") != NULL);
+					e->reg_score = brickedRegionScore(dec, 0);
+				}
+			}
+			p = end + 1;
+		}
+	}
+	fclose(f);
+	unlink(idx_file);
+	return idx->count > 0;
+}
+
+static int brickedSplitTokens(const char* norm, char toks[24][32]) {
+	int n = 0;
+	const char* p = norm;
+	while (*p && n < 24) {
+		while (*p == ' ') p++;
+		if (!*p) break;
+		int k = 0;
+		while (*p && *p != ' ' && k < 31) toks[n][k++] = *p++;
+		toks[n][k] = '\0';
+		while (*p && *p != ' ') p++;
+		n++;
+	}
+	return n;
+}
+
+static const char* brickedIdxFindBest(const BrickedIdx* idx, const char* stem, const char* enc_stem) {
+	if (!idx || idx->count == 0) return NULL;
+	char rom_norm[256], rom_comp[256];
+	brickedNormalizeTitle(stem, rom_norm, sizeof(rom_norm), rom_comp, sizeof(rom_comp));
+	if (!rom_norm[0]) return NULL;
+
+	int want_japan = (strstr(stem, "(Japan)") != NULL || strstr(stem, "(J)") != NULL || strstr(stem, "(JP)") != NULL);
+	char enc_png[520];
+	snprintf(enc_png, sizeof(enc_png), "%s.png", enc_stem);
+
+	char rtoks[24][32];
+	int rcnt = brickedSplitTokens(rom_norm, rtoks);
+	size_t rcomp_len = strlen(rom_comp);
+
+	int best_score = 0;
+	const char* best_href = NULL;
+
+	for (int i = 0; i < idx->count; i++) {
+		const BrickedIdxEntry* e = &idx->entries[i];
+		int reg = e->reg_score + (want_japan && e->is_japan ? 20 : 0);
+
+		if (strcasecmp(e->href, enc_png) == 0) return e->href;
+
+		int score = 0;
+		if (strcmp(e->norm, rom_norm) == 0) {
+			score = 50000 + reg;
+		} else if (rcomp_len >= 4 && strcmp(e->compact, rom_comp) == 0) {
+			score = 45000 + reg;
+		} else {
+			char itoks[24][32];
+			int icnt = brickedSplitTokens(e->norm, itoks);
+			int matched = 0;
+			for (int r = 0; r < rcnt; r++) {
+				for (int k = 0; k < icnt; k++) {
+					if (strcmp(rtoks[r], itoks[k]) == 0) { matched++; break; }
+				}
+			}
+			if (rcnt > 0 && matched == rcnt) {
+				int extra = icnt - matched;
+				if (extra < 0) extra = 0;
+				score = 10000 + matched * 200 - extra * 45 + reg;
+			} else if (rcnt >= 2 && matched * 4 >= rcnt * 3) {
+				int missed = rcnt - matched;
+				int extra = icnt - matched;
+				if (extra < 0) extra = 0;
+				score = 4000 + matched * 200 - missed * 350 - extra * 45 + reg;
+			} else if (rcomp_len >= 6 && strstr(e->compact, rom_comp) != NULL) {
+				int diff = (int)strlen(e->compact) - (int)rcomp_len;
+				if (diff >= 0 && diff <= 16) {
+					score = 7000 - diff * 30 + reg;
+				}
+			}
+		}
+
+		if (score > best_score) {
+			best_score = score;
+			best_href = e->href;
+		}
+	}
+	return best_href;
+}
+
 static int brickedScraperWorker(void* userdata) {
 	BrickedScrapeCtx* ctx = (BrickedScrapeCtx*)userdata;
+	int use_curl = (system("command -v curl >/dev/null 2>&1") == 0);
+	BrickedIdx idx = {0};
+	char loaded_sys[64] = {0};
+
 	for (int i = 0; i < ctx->total && !ctx->cancel; i++) {
 		BrickedScrapeItem* it = &ctx->items[i];
-		SDL_LockMutex(ctx->mtx);
-		snprintf(ctx->current, sizeof(ctx->current), "%s", it->stem);
-		snprintf(ctx->status, sizeof(ctx->status), "Scraping %s...", it->sys_name);
-		SDL_UnlockMutex(ctx->mtx);
 
-		char media_dir[320], out_png[512], tmp_png[520];
+		char media_dir[320], out_png[512], tmp_png[360];
 		snprintf(media_dir, sizeof(media_dir), "%s/.media", it->dir_path);
 		mkdir(media_dir, 0755);
 		snprintf(out_png, sizeof(out_png), "%s/%s.png", media_dir, it->stem);
-		snprintf(tmp_png, sizeof(tmp_png), "%s/%s.png.tmp", media_dir, it->stem);
+		// Safe temp filename on same filesystem (avoids apostrophe shell issues & EXDEV on rename)
+		snprintf(tmp_png, sizeof(tmp_png), "%s/.bricked_tmp.png", media_dir);
 
 		if (exists(out_png)) {
 			SDL_LockMutex(ctx->mtx);
@@ -2561,18 +2900,55 @@ static int brickedScraperWorker(void* userdata) {
 		brickedUrlEncode(it->sys_name, enc_sys, sizeof(enc_sys));
 		brickedUrlEncode(it->stem, enc_game, sizeof(enc_game));
 
-		const char* folders[2] = { "Named_Boxarts", "Named_Snaps" };
+		if (strcmp(loaded_sys, it->sys_name) != 0) {
+			SDL_LockMutex(ctx->mtx);
+			snprintf(ctx->current, sizeof(ctx->current), "Loading box-art index...");
+			snprintf(ctx->status, sizeof(ctx->status), "Indexing %s", it->sys_name);
+			SDL_UnlockMutex(ctx->mtx);
+			brickedIdxLoad(&idx, enc_sys, use_curl);
+			snprintf(loaded_sys, sizeof(loaded_sys), "%s", it->sys_name);
+			if (ctx->cancel) break;
+		}
+
+		SDL_LockMutex(ctx->mtx);
+		snprintf(ctx->current, sizeof(ctx->current), "%s", it->stem);
+		snprintf(ctx->status, sizeof(ctx->status), "Scraping %s...", it->sys_name);
+		SDL_UnlockMutex(ctx->mtx);
+
 		int ok = 0;
-		for (int f = 0; f < 2 && !ok && !ctx->cancel; f++) {
-			char cmd[1400];
-			snprintf(cmd, sizeof(cmd),
-			         "curl -k -4 -fsSL --connect-timeout 8 --max-time 15 "
-			         "'https://thumbnails.libretro.com/%s/%s/%s.png' -o '%s' >/dev/null 2>&1",
-			         enc_sys, folders[f], enc_game, tmp_png);
-			if (system(cmd) == 0 && !ctx->cancel && brickedIsValidPng(tmp_png)) {
+		// 1. Fuzzy-matched entry from live Libretro Named_Boxarts index
+		const char* matched_href = brickedIdxFindBest(&idx, it->stem, enc_game);
+		if (matched_href && !ctx->cancel) {
+			char url[1024];
+			snprintf(url, sizeof(url), "https://thumbnails.libretro.com/%s/Named_Boxarts/%s", enc_sys, matched_href);
+			if (brickedHttpDownload(url, tmp_png, 15, use_curl) && !ctx->cancel && brickedIsValidPng(tmp_png)) {
 				if (rename(tmp_png, out_png) == 0) ok = 1;
 			} else {
 				unlink(tmp_png);
+			}
+		}
+
+		// 2. Direct URL fallbacks (exact stem, common No-Intro region suffixes, and Named_Snaps)
+		if (!ok && !ctx->cancel) {
+			char clean[256];
+			brickedCleanStemForUrl(it->stem, clean, sizeof(clean));
+			const char* regions[3] = { " (USA)", " (USA, Europe)", " (World)" };
+			for (int a = 0; a < 5 && !ok && !ctx->cancel; a++) {
+				char cand[320], enc_cand[512], url[1024];
+				const char* folder = (a == 4) ? "Named_Snaps" : "Named_Boxarts";
+				if (a == 0 || a == 4) {
+					snprintf(cand, sizeof(cand), "%s", it->stem);
+				} else {
+					if (!clean[0]) continue;
+					snprintf(cand, sizeof(cand), "%s%s", clean, regions[a - 1]);
+				}
+				brickedUrlEncode(cand, enc_cand, sizeof(enc_cand));
+				snprintf(url, sizeof(url), "https://thumbnails.libretro.com/%s/%s/%s.png", enc_sys, folder, enc_cand);
+				if (brickedHttpDownload(url, tmp_png, 12, use_curl) && !ctx->cancel && brickedIsValidPng(tmp_png)) {
+					if (rename(tmp_png, out_png) == 0) ok = 1;
+				} else {
+					unlink(tmp_png);
+				}
 			}
 		}
 		if (ctx->cancel) { unlink(tmp_png); break; }
@@ -2588,6 +2964,10 @@ static int brickedScraperWorker(void* userdata) {
 		}
 		SDL_UnlockMutex(ctx->mtx);
 	}
+
+	brickedIdxFree(&idx);
+	unlink("/tmp/bricked_idx.html");
+
 	SDL_LockMutex(ctx->mtx);
 	if (ctx->cancel) snprintf(ctx->status, sizeof(ctx->status), "Canceled (%d kept)", ctx->scraped);
 	else snprintf(ctx->status, sizeof(ctx->status), "Complete (%d saved)", ctx->scraped);
@@ -2620,7 +3000,7 @@ static void runBrickedScraper(void) {
 
 			char emu[64];
 			getEmuName(dir_full, emu);
-			const char* sys_name = brickedMapLibretroSystem(emu);
+			const char* sys_name = brickedMapLibretroSystem(emu, rdp->d_name);
 			if (!sys_name) continue;
 
 			DIR* fdh = opendir(dir_full);
@@ -2706,7 +3086,7 @@ static void runBrickedScraper(void) {
 
 		if (!fin && PAD_justPressed(BTN_B)) {
 			ctx.cancel = 1;
-			system("killall -9 curl >/dev/null 2>&1");
+			system("killall -9 curl wget >/dev/null 2>&1");
 			BrickedUI_playSFX(BRICKED_SFX_BACK);
 		}
 		else if (fin && (PAD_justPressed(BTN_A) || PAD_justPressed(BTN_B))) {
@@ -2730,6 +3110,7 @@ static void runBrickedScraper(void) {
 	BrickedUI_invalidateBezel();
 	PAD_reset();
 }
+
 
 int main (int argc, char *argv[]) {
 	// LOG_info("time from launch to:\n");
