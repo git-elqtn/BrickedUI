@@ -7,24 +7,45 @@ ROMS_DIR="$SDCARD_PATH/Roms"
 BASE_URL="https://thumbnails.libretro.com"
 SHOW2="$SDCARD_PATH/.system/tg5040/bin/show2.elf"
 LOGO="$SDCARD_PATH/.system/res/logo.png"
+FIFO="/tmp/show2.fifo"
 
 SHOW_PID=""
+
 clear_say() {
+    if [ -p "$FIFO" ]; then
+        printf 'QUIT\n' > "$FIFO" 2>/dev/null &
+        sleep 0.2
+    fi
     if [ -n "$SHOW_PID" ]; then
-        kill "$SHOW_PID" 2>/dev/null
-        wait "$SHOW_PID" 2>/dev/null
+        kill -9 "$SHOW_PID" 2>/dev/null
         SHOW_PID=""
     fi
     killall -9 show2.elf 2>/dev/null
+    rm -f "$FIFO"
+}
+trap clear_say EXIT INT TERM
+
+start_ui() {
+    killall -9 show2.elf 2>/dev/null
+    rm -f "$FIFO"
+    if [ -x "$SHOW2" ]; then
+        "$SHOW2" --mode=daemon --image="$LOGO" --bgcolor=0x000000 --fontcolor=0xFFFFFF --text="$1" --progress=-1 >/dev/null 2>&1 &
+        SHOW_PID=$!
+        i=0
+        while [ ! -p "$FIFO" ] && [ "$i" -lt 20 ]; do
+            sleep 0.1
+            i=$((i + 1))
+        done
+    else
+        echo "[BrickedUI Scrape] $1"
+    fi
 }
 
 say() {
     msg="$1"
     pct="${2:--1}"
-    clear_say
-    if [ -x "$SHOW2" ]; then
-        "$SHOW2" --mode=progress --image="$LOGO" --bgcolor=0x14171C --fontcolor=0xFFFFFF --text="$msg" --progress="$pct" >/dev/null 2>&1 &
-        SHOW_PID=$!
+    if [ -p "$FIFO" ]; then
+        printf 'TEXT:%s\nPROGRESS:%s\n' "$msg" "$pct" > "$FIFO" 2>/dev/null
     else
         echo "[BrickedUI Scrape] $msg ($pct%)"
     fi
@@ -63,20 +84,26 @@ fetch_png() {
     url="$1"
     out="$2"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --connect-timeout 4 --max-time 10 "$url" -o "$out" && [ -s "$out" ]
+        curl -k -4 -fsSL --connect-timeout 4 --max-time 10 "$url" -o "$out" && [ -s "$out" ]
     else
-        wget -q -T 10 -O "$out" "$url" && [ -s "$out" ]
+        wget --no-check-certificate -q -T 10 -O "$out" "$url" && [ -s "$out" ]
     fi
 }
 
-say "Checking Wi-Fi & scanning ROMs..." 0
+start_ui "Checking Wi-Fi & scanning ROMs..."
 
-# Quick connectivity check so we don't stall on a black screen when offline
+# Fast local interface check first so offline mode never stalls on DNS
+if ! ip addr show wlan0 2>/dev/null | grep -q "inet "; then
+    say "Wi-Fi not connected — connect in Settings" 0
+    sleep 3
+    exit 1
+fi
+
+# Quick HTTPS reachability check (IPv4 + -k for embedded CA stores)
 if command -v curl >/dev/null 2>&1; then
-    if ! curl -fsSI --connect-timeout 4 --max-time 6 "$BASE_URL/" >/dev/null 2>&1; then
-        say "No internet — connect Wi-Fi in Settings first" 0
+    if ! curl -k -4 -fsSI --connect-timeout 4 --max-time 6 "$BASE_URL/" >/dev/null 2>&1; then
+        say "Can't reach Libretro — check Wi-Fi" 0
         sleep 3
-        clear_say
         exit 1
     fi
 fi
@@ -102,7 +129,6 @@ done
 if [ "$TOTAL_NEW" -eq 0 ]; then
     say "All games already have box art!" 100
     sleep 2
-    clear_say
     exit 0
 fi
 
@@ -149,5 +175,4 @@ done
 
 say "Done! $SCRAPED scraped, $FAILED missing" 100
 sleep 2
-clear_say
 exit 0
