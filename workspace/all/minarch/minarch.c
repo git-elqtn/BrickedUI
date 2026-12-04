@@ -256,6 +256,11 @@ int main(int argc , char* argv[]) {
 	Config_readOptions();
 	applyShaderSettings();
 	BrickedDisplay_loadGamePrefs();
+	{
+		int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
+		cfg_screeny = (is_gba && screen_scaling == SCALE_NATIVE) ? 112 : 64;
+		GFX_setOffsetY(cfg_screeny);
+	}
 	int rewind_initialized = Rewind_init(core.serialize_size ? core.serialize_size() : 0);
 	rewind_init_ready = 1;  // Mark setup as attempted, even if rewind init failed, so option changes can retry it later.
 	if (rewind_initialized && core.serialize_size) Rewind_on_state_change();
@@ -308,7 +313,7 @@ int main(int argc , char* argv[]) {
 				}
 			}
 			if (live_hud_mode && now_ms >= live_hud_until) live_hud_mode = 0;
-			if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume)) {
+			if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume, fast_forward, max_ff_speed + 1, rewinding)) {
 				Notification_renderToLayer(5);
 			}
 		}
@@ -350,7 +355,7 @@ int main(int argc , char* argv[]) {
 		if (elapsed_s > 0) BrickedUI_addPlaytime(game.path, elapsed_s);
 	}
 	if (bricked_shrink_exit) {
-		// Two-stage Shrink-to-Home: instant 180ms power-off collapse -> flush save state -> shrink into dock!
+		// Clean zero-chop fade-to-black -> save state -> exit to Home
 		int cw, ch;
 		unsigned char* pixels = GFX_GL_screenCapture(&cw, &ch);
 		SDL_Surface* converted = NULL;
@@ -364,21 +369,16 @@ int main(int argc , char* argv[]) {
 			free(pixels);
 		}
 		SND_overrideMute(1);
+		PLAT_clearNotificationSurface();
 		GFX_clearLayers(LAYER_ALL);
 		if (screen->w != DEVICE_WIDTH || screen->h != DEVICE_HEIGHT) {
 			screen = GFX_resize(DEVICE_WIDTH, DEVICE_HEIGHT, DEVICE_PITCH);
 		}
-		// Stage 1: Instant GBA/CRT switch-off collapse BEFORE heavy state flush
 		BrickedUI_playPowerOffCollapse(screen, converted);
-		// Flush save state + screenshot cleanly behind the dark screen
 		newScreenshot = 1;
 		Menu_saveState();
 		putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
-		// Stage 2: Smooth shrink into the Home paused dock
-		if (converted) {
-			BrickedUI_playShrinkAnim(screen, converted, BRICKED_VIEW_LIST, 0);
-			SDL_FreeSurface(converted);
-		}
+		if (converted) SDL_FreeSurface(converted);
 	}
 	
 	Video_cleanup();

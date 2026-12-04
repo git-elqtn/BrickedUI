@@ -174,6 +174,8 @@ void     BrickedUI_formatPlaytime(uint32_t secs, char* buf, size_t sz);
 
 // TrimUI Brick Hammer hardware RGB LED sync (throttled on change)
 void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct);
+void BrickedUI_forceSyncLED(void);
+void BrickedUI_clearArtCache(void);
 
 // 60fps animation triggers & state (List + Shelf spring physics)
 void BrickedUI_onNavigate(int dir, int view_mode);
@@ -251,9 +253,21 @@ void BrickedUI_renderMessageBox(SDL_Surface* target,
 // Renders the 2.5s Power Hold modal (Sleep / Restart / Shutdown) in Hammer Metal theme
 void BrickedUI_renderPowerModal(SDL_Surface* target, int selected);
 
-// Live Gameplay HUD & Micro-Toast Overlay (renders onto Layer 5 during active gameplay!)
-// Returns 1 if an overlay was rendered on Layer 5, 0 if hidden/cleared.
-int  BrickedUI_renderLiveOverlayLayer(int layer, int show_setting, int brightness, int volume);
+// Live Gameplay HUD, Fast-Forward/Rewind Badge & Micro-Toast Overlay (OpenGL notification surface)
+// Returns 1 if an overlay is active, 0 if hidden/cleared.
+int  BrickedUI_renderLiveOverlayLayer(int layer, int show_setting, int brightness, int volume,
+                                      int ff_active, int ff_mult, int rew_active);
+
+// Native Hammer Metal Box-Art Scraper Screen (with B: Cancel & Keep)
+void BrickedUI_renderScraper(SDL_Surface* target,
+                             const char* status_msg,
+                             const char* current_game,
+                             int done,
+                             int total,
+                             int scraped,
+                             int failed,
+                             SDL_Surface* preview_art,
+                             int finished);
 
 // On-screen keyboard character lookup helper (shared between renderer & input)
 char BrickedUI_kbChar(int shift, int row, int col);

@@ -87,6 +87,7 @@ static uint32_t led_cue_until_ms = 0;
 
 static SDL_Surface* gba_fb = NULL;
 static SDL_Surface* live_hud_surf = NULL;
+static SDL_Surface* live_hud_240 = NULL;
 static int live_hud_active = 0;
 static SDL_Surface* bezel_surf = NULL;
 static int bezel_tried = 0;
@@ -102,7 +103,7 @@ static char toast_msg[64] = {0};
 static uint32_t toast_accent = 0x22A062;
 static uint32_t toast_until_ms = 0;
 
-// 60fps spring animation state (both Shelf & List views + Options)
+// 60fps spring animation state (both Shelf & List views + Options + Settings)
 static uint32_t anim_tick = 0;
 static float shelf_pos = 0.0f;
 static float shelf_vel = 0.0f;
@@ -112,6 +113,7 @@ static float opts_sel_anim = 0.0f;
 static float gloss_sweep = 1.0f;
 static int sparkle_tick = 0;
 static float slots_slide = 1.0f;
+static int cfg_animating = 0;
 static int last_selected_seen = -1;
 static Spark sparks[BRICKED_MAX_SPARKS];
 static int spark_count = 0;
@@ -837,6 +839,7 @@ void BrickedUI_quit(void) {
 	savePlaytimeDB();
 	clearArtCache();
 	if (gba_fb) { SDL_FreeSurface(gba_fb); gba_fb = NULL; }
+	if (live_hud_240) { SDL_FreeSurface(live_hud_240); live_hud_240 = NULL; }
 	if (live_hud_surf) { SDL_FreeSurface(live_hud_surf); live_hud_surf = NULL; }
 	if (bezel_surf) { SDL_FreeSurface(bezel_surf); bezel_surf = NULL; }
 	bezel_tried = 0;
@@ -856,6 +859,10 @@ void BrickedUI_clearSlotCache(void) {
 			art_cache[i].used_tick = 0;
 		}
 	}
+}
+
+void BrickedUI_clearArtCache(void) {
+	clearArtCache();
 }
 
 void BrickedUI_showToast(const char* msg, uint32_t accent_hex) {
@@ -1087,6 +1094,11 @@ void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct
 	applyZoneSysfs(NULL, "f2", m2, zone_led_brt[2], c2, 0);
 }
 
+void BrickedUI_forceSyncLED(void) {
+	last_led_state = 0xFFFFFFFFu;
+	BrickedUI_syncLED(THEMES[cur_theme].accent, 0, 100);
+}
+
 void BrickedUI_onNavigate(int dir, int view_mode) {
 	gloss_sweep = 0.0f;
 	sparkle_tick = 15;
@@ -1110,6 +1122,7 @@ void BrickedUI_onSlotsOpen(void) {
 }
 
 int BrickedUI_isAnimating(void) {
+	if (cfg_animating) return 1;
 	if (fabsf(shelf_vel) > 0.004f) return 1;
 	if (fabsf(list_vel) > 0.004f) return 1;
 	if (gloss_sweep < 1.0f) return 1;
@@ -1595,9 +1608,10 @@ static void drawSettingsRows240(SDL_Surface* s, int x, int y, int w, const char*
 
 	float target_vis = (float)(sel_idx - win);
 	if (sel_anim_ptr) {
-		*sel_anim_ptr += (target_vis - *sel_anim_ptr) * 0.35f;
+		*sel_anim_ptr += (target_vis - *sel_anim_ptr) * 0.40f;
 		if (fabsf(target_vis - *sel_anim_ptr) < 0.02f) *sel_anim_ptr = target_vis;
-		int hl_y = y + 20 + (int)(*sel_anim_ptr * 16.0f);
+		else cfg_animating = 1;
+		int hl_y = y + 20 + (int)roundf(*sel_anim_ptr * 16.0f);
 		pxNotchedRect(s, x + 6, hl_y, w - 12, 14, th->floor);
 		fillRect(s, x + 7, hl_y + 2, 2, 10, th->accent);
 	}
@@ -1624,10 +1638,13 @@ static void drawSettingsRows240(SDL_Surface* s, int x, int y, int w, const char*
 
 static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, BrickedViewMode view_mode, int cart_mode) {
 	const BrickedTheme* th = &THEMES[cur_theme];
+	cfg_animating = 0;
 	cfg->slide += (1.0f - cfg->slide) * 0.32f;
 	if (cfg->slide > 0.99f) cfg->slide = 1.0f;
+	else cfg_animating = 1;
 	cfg->tab_anim += ((float)cfg->tab - cfg->tab_anim) * 0.32f;
 	if (fabsf((float)cfg->tab - cfg->tab_anim) < 0.02f) cfg->tab_anim = (float)cfg->tab;
+	else cfg_animating = 1;
 
 	blendRect(s, 0, 0, 240, 146, 0x12161C, 124);
 	int x = 8, y = 16 + (int)((1.0f - cfg->slide) * 140.0f), w = 224, h = 126;
@@ -1838,25 +1855,16 @@ static void present240x160(SDL_Surface* target) {
 		bezel_last_target = target;
 	}
 
-	// Fast 4x integer AGB-001 reflective TFT LCD pixel-grid blit + recessed inner shadow
+	// Fast 4x integer AGB-001 reflective TFT LCD pixel-grid blit (top-aligned y=16..655 matching pure-black bezel)
 	if (target->w == 1024 && target->h == 768 && target->format->BytesPerPixel == 4 && gba_fb->format->BytesPerPixel == 4) {
-		// Precomputed recessed glass-lens inner shadow multipliers (0..256) matching the bezel PNGs
-		static const uint16_t sh_top[4]   = { 132, 184, 224, 248 }; // top 4 GBA rows (16 screen px)
-		static const uint16_t sh_bot[2]   = { 236, 206 };           // bottom 2 GBA rows (8 screen px)
-		static const uint16_t sh_side[3]  = { 172, 220, 246 };      // left/right 3 GBA cols (12 screen px)
-
 		const uint32_t* src_px = (const uint32_t*)gba_fb->pixels;
 		int src_pitch = gba_fb->pitch / 4;
 		uint32_t* dst_px = (uint32_t*)target->pixels;
 		int dst_pitch = target->pitch / 4;
 
 		for (int sy = 0; sy < 160; sy++) {
-			uint32_t y_mul = 256;
-			if (sy < 4) y_mul = sh_top[sy];
-			else if (sy >= 158) y_mul = sh_bot[sy - 158];
-
 			const uint32_t* srow = src_px + sy * src_pitch;
-			int dy0 = 64 + sy * 4;
+			int dy0 = 16 + sy * 4;
 			uint32_t* d0 = dst_px + (dy0 + 0) * dst_pitch + 32;
 			uint32_t* d1 = dst_px + (dy0 + 1) * dst_pitch + 32;
 			uint32_t* d2 = dst_px + (dy0 + 2) * dst_pitch + 32;
@@ -1864,27 +1872,10 @@ static void present240x160(SDL_Surface* target) {
 
 			for (int sx = 0; sx < 240; sx++) {
 				uint32_t p = srow[sx];
-				uint32_t r = (p >> 16) & 0xFF;
-				uint32_t g = (p >> 8) & 0xFF;
-				uint32_t b = p & 0xFF;
+				uint32_t r0 = (p >> 16) & 0xFF;
+				uint32_t g0 = (((p >> 8) & 0xFF) * 252) >> 8;
+				uint32_t b0 = ((p & 0xFF) * 242) >> 8;
 
-				// Apply recessed LCD inner shadow near viewport edges
-				uint32_t x_mul = 256;
-				if (sx < 3) x_mul = sh_side[sx];
-				else if (sx >= 237) x_mul = sh_side[239 - sx];
-				if (y_mul != 256 || x_mul != 256) {
-					uint32_t m = (y_mul * x_mul) >> 8;
-					r = (r * m) >> 8;
-					g = (g * m) >> 8;
-					b = (b * m) >> 8;
-				}
-
-				// Subtle warm reflective AGB-001 TFT color cast + RGB subpixel triad
-				uint32_t r0 = r;
-				uint32_t g0 = (g * 252) >> 8;
-				uint32_t b0 = (b * 242) >> 8;
-
-				// Columns 0, 1, 2: gentle R/G/B subpixel emphasis; Column 3 & Row 3: 88% LCD grid gap
 				uint32_t c_r = 0xFF000000u | (r0 << 16) | (((g0 * 244) >> 8) << 8) | ((b0 * 240) >> 8);
 				uint32_t c_g = 0xFF000000u | (((r0 * 244) >> 8) << 16) | (g0 << 8) | ((b0 * 244) >> 8);
 				uint32_t c_b = 0xFF000000u | (((r0 * 240) >> 8) << 16) | (((g0 * 244) >> 8) << 8) | b0;
@@ -1911,129 +1902,54 @@ static void present240x160(SDL_Surface* target) {
 	SDL_BlitScaled(gba_fb, NULL, target, &dst);
 }
 
-// ---------------------------------------------------------------------------
-// Crisp Tactile Game Launch Animation (Zero fake loading bar — ~290 ms snap!)
-// ---------------------------------------------------------------------------
-void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
-                              int cart_mode, int slot_num) {
-	(void)slot_num;
-	if (!target || !gba_fb || !item) return;
-	uint32_t shellCol = 0x464A52, lipCol = 0x626874;
-	uint32_t mood = pickGameMood(item->title, NULL, &shellCol, &lipCol);
-	BrickedUI_playSFX(BRICKED_SFX_LAUNCH);
-
-	SDL_Surface* bg_snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
-
-	// 7 snappy frames (~95ms): crisp recoil -> cart snap / box zoom straight into game
-	for (int t = 1; t <= 7; t++) {
-		if (bg_snap) SDL_BlitSurface(bg_snap, NULL, gba_fb, NULL);
-		if (t <= 5) {
-			float p = (float)t / 5.0f;
-			float e = p * p * (3.0f - 2.0f * p);
-			blendRect(gba_fb, 0, 0, 240, 160, 0x0C0F14, (uint8_t)(48.0f + e * 180.0f));
-			if (cart_mode) {
-				int cy = 76 + (int)(e * 96.0f);
-				int sz = 70 + (int)(e * 24.0f);
-				drawGameMedia240(gba_fb, 120, cy, sz, item, 1, 1, mood, shellCol, lipCol);
-			} else {
-				int sz = 70 + (int)(e * 110.0f);
-				drawGameMedia240(gba_fb, 120, 76, sz, item, 1, 0, mood, shellCol, lipCol);
-			}
-		} else {
-			fillRect(gba_fb, 0, 0, 240, 160, 0x000000);
-		}
-		present240x160(target);
-		GFX_flip(target);
-		SDL_Delay(12);
-	}
-	if (bg_snap) SDL_FreeSurface(bg_snap);
-}
-
-// ---------------------------------------------------------------------------
-// Two-Stage Shrink-to-Home: Instant GBA/CRT Power-Off Collapse (~180ms)
-// ---------------------------------------------------------------------------
-void BrickedUI_playPowerOffCollapse(SDL_Surface* target, SDL_Surface* game_frame) {
+static void fadeToBlack240(SDL_Surface* target, SDL_Surface* snap) {
 	if (!target || !gba_fb) return;
-	BrickedUI_playSFX(BRICKED_SFX_SHRINK);
-	for (int f = 1; f <= 11; f++) {
-		fillRect(gba_fb, 0, 0, 240, 160, 0x090B0E);
-		if (f <= 7) {
-			float t = (float)f / 7.0f;
-			float ease = t * t;
-			int rh = (int)(160.0f * (1.0f - ease));
-			if (rh < 2) rh = 2;
-			int ry = (160 - rh) / 2;
-			if (game_frame && rh > 4) {
-				SDL_Rect dst = { 0, ry, 240, rh };
-				SDL_BlitScaled(game_frame, NULL, gba_fb, &dst);
-			}
-			// Bright white-green phosphor flash as scanline collapses
-			blendRect(gba_fb, 0, ry, 240, rh, 0xD8FFF0, (uint8_t)(ease * 220.0f));
-		} else {
-			float t = (float)(f - 7) / 4.0f;
-			int rw = (int)(240.0f * (1.0f - t));
-			if (rw < 4) rw = 4;
-			int rx = (240 - rw) / 2;
-			fillRect(gba_fb, rx, 79, rw, 2, (f < 10) ? 0xFFFFFF : 0x42D88A);
-		}
+	for (int f = 1; f <= 6; f++) {
+		if (snap) SDL_BlitSurface(snap, NULL, gba_fb, NULL);
+		uint8_t a = (f >= 6) ? 255 : (uint8_t)(f * 42);
+		if (a >= 255) fillRect(gba_fb, 0, 0, 240, 160, 0x000000);
+		else blendRect(gba_fb, 0, 0, 240, 160, 0x000000, a);
 		present240x160(target);
 		GFX_flip(target);
 		SDL_Delay(14);
 	}
-	fillRect(gba_fb, 0, 0, 240, 160, 0x090B0E);
-	present240x160(target);
-	GFX_flip(target);
+}
+
+// ---------------------------------------------------------------------------
+// Clean Fade-to-Black Game Launch / Exit / Resume Transitions (Zero chop!)
+// ---------------------------------------------------------------------------
+void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
+                              int cart_mode, int slot_num) {
+	(void)item; (void)cart_mode; (void)slot_num;
+	if (!target || !gba_fb) return;
+	BrickedUI_playSFX(BRICKED_SFX_LAUNCH);
+	SDL_Surface* snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
+	fadeToBlack240(target, snap);
+	if (snap) SDL_FreeSurface(snap);
+}
+
+void BrickedUI_playPowerOffCollapse(SDL_Surface* target, SDL_Surface* game_frame) {
+	if (!target || !gba_fb) return;
+	BrickedUI_playSFX(BRICKED_SFX_SHRINK);
+	if (game_frame) {
+		SDL_Rect full = { 0, 0, 240, 160 };
+		SDL_BlitScaled(game_frame, NULL, gba_fb, &full);
+	} else {
+		fillRect(gba_fb, 0, 0, 240, 160, 0x000000);
+	}
+	SDL_Surface* snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
+	fadeToBlack240(target, snap);
+	if (snap) SDL_FreeSurface(snap);
 }
 
 void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
                               BrickedViewMode view_mode, int expanding) {
-	if (!target || !gba_fb || !paused_shot) return;
-	const BrickedTheme* th = &THEMES[cur_theme];
+	(void)paused_shot; (void)view_mode;
+	if (!target || !gba_fb) return;
 	BrickedUI_playSFX(expanding ? BRICKED_SFX_RESUME : BRICKED_SFX_SHRINK);
-	int dx = (view_mode == BRICKED_VIEW_LIST) ? 162 : 186;
-	int dy = (view_mode == BRICKED_VIEW_LIST) ? 98  : 112;
-	int dw = (view_mode == BRICKED_VIEW_LIST) ? 63  : 48;
-	int dh = (view_mode == BRICKED_VIEW_LIST) ? 42  : 32;
-
-	SDL_Surface* bg_snap = expanding ? SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0) : NULL;
-	for (int f = 1; f <= 8; f++) {
-		float animT = (float)f / 8.0f;
-		int rx, ry, rw, rh;
-		if (expanding) {
-			float t = powf(1.0f - animT, 3.0f);
-			rx = (int)(dx * t); ry = (int)(dy * t);
-			rw = 240 + (int)((dw - 240) * t); rh = 160 + (int)((dh - 160) * t);
-		} else {
-			float e = easeOutBack(animT);
-			rx = (int)(dx * e); ry = (int)(dy * e);
-			rw = 240 + (int)((dw - 240) * e); rh = 160 + (int)((dh - 160) * e);
-			if (rw < 12) rw = 12;
-			if (rh < 8)  rh = 8;
-		}
-		if (bg_snap) SDL_BlitSurface(bg_snap, NULL, gba_fb, NULL);
-		else fillRect(gba_fb, 0, 0, 240, 160, th->bg);
-		fillRect(gba_fb, rx - 2, ry - 2, rw + 4, rh + 4, 0x1C2026);
-		fillRect(gba_fb, rx - 1, ry - 1, rw + 2, rh + 2, th->accent);
-		SDL_Rect dst = { rx, ry, rw, rh };
-		SDL_BlitScaled(paused_shot, NULL, gba_fb, &dst);
-		present240x160(target);
-		GFX_flip(target);
-		SDL_Delay(12);
-	}
-	// Cohesive 120ms backlight wake-up luminance ramp when resuming a paused game
-	if (expanding) {
-		for (int w = 1; w <= 6; w++) {
-			SDL_Rect full = { 0, 0, 240, 160 };
-			SDL_BlitScaled(paused_shot, NULL, gba_fb, &full);
-			uint8_t dark = (uint8_t)(160 - w * 26);
-			if (dark > 0) blendRect(gba_fb, 0, 0, 240, 160, 0x0A0E12, dark);
-			present240x160(target);
-			GFX_flip(target);
-			SDL_Delay(16);
-		}
-	}
-	if (bg_snap) SDL_FreeSurface(bg_snap);
-	if (!expanding) spawnSparks((float)(dx + dw / 2), (float)(dy + dh / 2), th->accent, 8);
+	SDL_Surface* snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
+	fadeToBlack240(target, snap);
+	if (snap) SDL_FreeSurface(snap);
 }
 
 static uint32_t statusTagColor(BrickedStatusTag tag) {
@@ -2297,19 +2213,22 @@ void BrickedUI_renderHome(SDL_Surface* target,
 			const char* cl[] = { "Tab", "Tab", "Select", "Close" };
 			drawBottomBar(gba_fb, ck, cl, 4, mood, 0);
 		}
-	} else if (slots_open && cur) {
-		drawSaveStateSheet240(gba_fb, slot_emu, slot_rom_file, cur->path, cur->title, slot_idx, 0, mood);
-		const char* sk[] = { "A", "B" };
-		const char* sl[] = { "Load Slot", "Close" };
-		drawBottomBar(gba_fb, sk, sl, 2, mood, 0);
-	} else if (paused_shot) {
-		const char* pk[] = { "A", "MENU", "Y", "SEL" };
-		const char* pl[] = { "Play", "Resume", "Slots", view_mode == BRICKED_VIEW_SHELF ? "List" : "Shelf" };
-		drawBottomBar(gba_fb, pk, pl, 4, mood, 0);
 	} else {
-		const char* hk[] = { "A", "X", "Y", "SEL" };
-		const char* hl[] = { "Play", cart_mode ? "Box" : "Cart", "Slots", view_mode == BRICKED_VIEW_SHELF ? "List" : "Shelf" };
-		drawBottomBar(gba_fb, hk, hl, 4, mood, 0);
+		cfg_animating = 0;
+		if (slots_open && cur) {
+			drawSaveStateSheet240(gba_fb, slot_emu, slot_rom_file, cur->path, cur->title, slot_idx, 0, mood);
+			const char* sk[] = { "A", "B" };
+			const char* sl[] = { "Load Slot", "Close" };
+			drawBottomBar(gba_fb, sk, sl, 2, mood, 0);
+		} else if (paused_shot) {
+			const char* pk[] = { "A", "MENU", "Y", "SEL" };
+			const char* pl[] = { "Play", "Resume", "Slots", view_mode == BRICKED_VIEW_SHELF ? "List" : "Shelf" };
+			drawBottomBar(gba_fb, pk, pl, 4, mood, 0);
+		} else {
+			const char* hk[] = { "A", "X", "Y", "SEL" };
+			const char* hl[] = { "Play", cart_mode ? "Box" : "Cart", "Slots", view_mode == BRICKED_VIEW_SHELF ? "List" : "Shelf" };
+			drawBottomBar(gba_fb, hk, hl, 4, mood, 0);
+		}
 	}
 
 	drawHudOverlay240(gba_fb);
@@ -2609,9 +2528,38 @@ void BrickedUI_renderPowerModal(SDL_Surface* target, int selected) {
 }
 
 // ---------------------------------------------------------------------------
-// Live Gameplay Layer-5 Hammer Metal HUD (Volume / Brightness / Micro-Toast)
+// Live Gameplay OpenGL Notification Overlay (HUD + Toast + FF/Rewind Badge)
+// Uses PLAT_setNotificationSurface() so PLAT_GL_Swap() composites cleanly
+// with ZERO SDL2/OpenGL context clashes or black screen flashes!
 // ---------------------------------------------------------------------------
-int BrickedUI_renderLiveOverlayLayer(int layer, int show_setting, int brightness, int volume) {
+static void drawLiveSpeedBadge240(SDL_Surface* s, int ff_active, int ff_mult, int rew_active) {
+	const BrickedTheme* th = &THEMES[cur_theme];
+	char btxt[20];
+	uint32_t bg = th->ink;
+	uint32_t acc = th->accent;
+	if (rew_active) {
+		snprintf(btxt, sizeof(btxt), "<< REW");
+		acc = 0xE88818;
+	} else if (ff_active) {
+		if (ff_mult < 2) ff_mult = 2;
+		snprintf(btxt, sizeof(btxt), "%dx >>", ff_mult);
+		acc = th->accent;
+	} else {
+		return;
+	}
+	int tw = measureVWF(btxt, 1);
+	int w = tw + 14;
+	int x = 240 - w - 5;
+	int y = 4;
+	pxNotchedRect(s, x + 1, y + 1, w, 13, 0x080A0E);
+	pxNotchedRect(s, x, y, w, 13, bg);
+	fillRect(s, x + 2, y + 2, 3, 9, acc);
+	drawVWF(s, btxt, x + 8, y + 3, 0xFFFFFF, 1);
+}
+
+int BrickedUI_renderLiveOverlayLayer(int layer, int show_setting, int brightness, int volume,
+                                     int ff_active, int ff_mult, int rew_active) {
+	(void)layer;
 	uint32_t now = SDL_GetTicks();
 	int has_hud = (show_setting == 1 || show_setting == 2);
 	int has_toast = (toast_msg[0] && toast_until_ms != 0 && now < toast_until_ms);
@@ -2619,29 +2567,141 @@ int BrickedUI_renderLiveOverlayLayer(int layer, int show_setting, int brightness
 		toast_until_ms = 0;
 		toast_msg[0] = '\0';
 	}
-	if (!has_hud && !has_toast) {
+	int has_speed = (ff_active || rew_active);
+	if (!has_hud && !has_toast && !has_speed) {
 		if (live_hud_active) {
-			GFX_clearLayers(layer);
+			PLAT_clearNotificationSurface();
 			live_hud_active = 0;
 		}
 		return 0;
 	}
 
-	if (!live_hud_surf) {
-		live_hud_surf = SDL_CreateRGBSurfaceWithFormat(0, 240, 64, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!live_hud_240) {
+		live_hud_240 = SDL_CreateRGBSurfaceWithFormat(0, 240, 64, 32, SDL_PIXELFORMAT_RGBA32);
 	}
-	if (!live_hud_surf) return 0;
+	if (!live_hud_surf) {
+		live_hud_surf = SDL_CreateRGBSurfaceWithFormat(0, FIXED_WIDTH, FIXED_HEIGHT, 32, SDL_PIXELFORMAT_RGBA32);
+	}
+	if (!live_hud_240 || !live_hud_surf) return 0;
 
-	// Clear to fully transparent (alpha=0)
-	SDL_FillRect(live_hud_surf, NULL, SDL_MapRGBA(live_hud_surf->format, 0, 0, 0, 0));
+	// Clear 240x64 scratch + top overlay strip of 1024x768 surface to alpha=0
+	memset(live_hud_240->pixels, 0, (size_t)live_hud_240->pitch * (size_t)live_hud_240->h);
+	memset(live_hud_surf->pixels, 0, (size_t)live_hud_surf->pitch * 288);
 
 	BrickedUI_setHud(show_setting, brightness, volume);
-	if (has_hud) drawHudOverlay240(live_hud_surf);
-	if (has_toast) drawToastOverlay240(live_hud_surf);
+	if (has_speed) drawLiveSpeedBadge240(live_hud_240, ff_active, ff_mult, rew_active);
+	if (has_hud) drawHudOverlay240(live_hud_240);
+	if (has_toast) drawToastOverlay240(live_hud_240);
 
-	// Blit cleanly at 4x integer scale inside the 1024x768 GBA viewport (x=32, y=64, w=960, h=256)
-	GFX_clearLayers(layer);
-	GFX_drawOnLayer(live_hud_surf, 32, 64, 960, 256, 1.0f, 0, layer);
+	// Fast 4x integer blit from 240x64 into 1024x768 at (x=32, y=16) matching GBA viewport
+	const uint32_t* spx = (const uint32_t*)live_hud_240->pixels;
+	int sp = live_hud_240->pitch / 4;
+	uint32_t* dpx = (uint32_t*)live_hud_surf->pixels;
+	int dp = live_hud_surf->pitch / 4;
+	for (int sy = 0; sy < 64; sy++) {
+		const uint32_t* srow = spx + sy * sp;
+		int dy0 = 16 + sy * 4;
+		if (dy0 + 3 >= live_hud_surf->h) break;
+		uint32_t* d0 = dpx + (dy0 + 0) * dp + 32;
+		uint32_t* d1 = dpx + (dy0 + 1) * dp + 32;
+		uint32_t* d2 = dpx + (dy0 + 2) * dp + 32;
+		uint32_t* d3 = dpx + (dy0 + 3) * dp + 32;
+		for (int sx = 0; sx < 240; sx++) {
+			uint32_t px = srow[sx];
+			if (!px) continue;
+			int dx = sx * 4;
+			d0[dx] = px; d0[dx + 1] = px; d0[dx + 2] = px; d0[dx + 3] = px;
+			d1[dx] = px; d1[dx + 1] = px; d1[dx + 2] = px; d1[dx + 3] = px;
+			d2[dx] = px; d2[dx + 1] = px; d2[dx + 2] = px; d2[dx + 3] = px;
+			d3[dx] = px; d3[dx + 1] = px; d3[dx + 2] = px; d3[dx + 3] = px;
+		}
+	}
+
+	PLAT_setNotificationSurface(live_hud_surf, 0, 0);
 	live_hud_active = 1;
 	return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Native 240x160 Hammer Metal Scan & Scrape UI (with B: Cancel & Keep)
+// ---------------------------------------------------------------------------
+void BrickedUI_renderScraper(SDL_Surface* target,
+                             const char* status_msg,
+                             const char* current_game,
+                             int done,
+                             int total,
+                             int scraped,
+                             int failed,
+                             SDL_Surface* preview_art,
+                             int finished) {
+	if (!target) return;
+	if (!gba_fb) gba_fb = SDL_CreateRGBSurfaceWithFormat(0, 240, 160, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!gba_fb) return;
+	anim_tick++;
+
+	const BrickedTheme* th = &THEMES[cur_theme];
+	uint32_t moodLight = 0xBCECD2;
+	uint32_t mood = pickGameMood(current_game, &moodLight, NULL, NULL);
+	drawHardwareBg(gba_fb, mood, moodLight, 0);
+
+	int x = 8, y = 8, w = 224, h = 132;
+	pxNotchedRect(gba_fb, x + 2, y + 2, w, h, th->shadow);
+	drawSculptedFrame(gba_fb, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
+	fillRect(gba_fb, x + 2, y + 2, w - 4, 15, th->ink);
+	drawVWF(gba_fb, "Scan & Scrape", x + 8, y + 6, 0xFFFFFF, 1);
+
+	char prog_s[24];
+	snprintf(prog_s, sizeof(prog_s), "%d/%d", done, total);
+	int pw = measureVWF(prog_s, 1);
+	drawVWF(gba_fb, prog_s, x + w - pw - 8, y + 6, th->accentHi, 1);
+
+	// Left column: status + current game + stats
+	drawVWFClipped(gba_fb, (status_msg && status_msg[0]) ? status_msg : "Scanning...", x + 10, y + 24, 134, mood, 1);
+	drawVWFClipped(gba_fb, (current_game && current_game[0]) ? current_game : "Preparing library...", x + 10, y + 38, 134, th->ink, 0);
+
+	char s1[32], s2[32];
+	snprintf(s1, sizeof(s1), "Saved Art: %d", scraped);
+	snprintf(s2, sizeof(s2), "Not Found: %d", failed);
+	drawVWF(gba_fb, s1, x + 10, y + 58, th->accent, 1);
+	drawVWF(gba_fb, s2, x + 10, y + 71, th->muted, 0);
+
+	if (!finished) {
+		drawVWF(gba_fb, "Press B anytime to stop", x + 10, y + 88, th->muted, 0);
+		drawVWF(gba_fb, "and keep saved art.", x + 10, y + 98, th->muted, 0);
+	} else {
+		drawVWF(gba_fb, "All saved art is ready!", x + 10, y + 90, th->ink, 1);
+	}
+
+	// Right column: live cover art preview card
+	int ax = x + w - 72, ay = y + 23, asz = 62;
+	drawSculptedFrame(gba_fb, ax, ay, asz, asz, finished ? th->accent : th->muted, 0x161A20, 0xFFFFFF, 0xC0C8D2);
+	if (preview_art) {
+		SDL_Rect dst = { ax + 3, ay + 3, asz - 6, asz - 6 };
+		SDL_BlitScaled(preview_art, NULL, gba_fb, &dst);
+	} else {
+		const char* pl = finished ? "DONE" : "ART";
+		drawVWF(gba_fb, pl, ax + (asz - measureVWF(pl, 1)) / 2, ay + 27, 0x7A8494, 1);
+	}
+
+	// Bottom segmented progress bar
+	int bx = x + 10, by = y + h - 18, bw = w - 20, bh = 10;
+	pxNotchedRect(gba_fb, bx, by, bw, bh, th->barLine);
+	if (total > 0 && done > 0) {
+		int fw = (done * (bw - 4)) / total;
+		if (fw > bw - 4) fw = bw - 4;
+		if (fw < 4) fw = 4;
+		pxNotchedRect(gba_fb, bx + 2, by + 2, fw, bh - 4, mood);
+		fillRect(gba_fb, bx + 4, by + 2, fw > 4 ? fw - 4 : fw, 2, th->accentHi);
+	}
+
+	if (finished) {
+		const char* fk[] = { "A" };
+		const char* fl[] = { "Done" };
+		drawBottomBar(gba_fb, fk, fl, 1, mood, 0);
+	} else {
+		const char* rk[] = { "B" };
+		const char* rl[] = { "Cancel & Keep" };
+		drawBottomBar(gba_fb, rk, rl, 1, 0xCC2830, 0);
+	}
+	present240x160(target);
 }

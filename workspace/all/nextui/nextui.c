@@ -3,6 +3,7 @@
 #include <math.h>
 #include <msettings.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <dirent.h>
 #include <ctype.h>
 #include <unistd.h>
@@ -1029,13 +1030,11 @@ static Array* getBacklogBeaten(void) {
 
 static void populateBrickedTools(BrickedSettingsState* cfg) {
 	cfg->tool_count = 0;
-	Entry* scraper = entryFromPakName("Scan & Scrape");
-	if (scraper) {
-		snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Scan & Scrape");
-		snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "%s", scraper->path);
-		cfg->tool_count++;
-		Entry_free(scraper);
-	}
+	// Native Hammer Metal Scan & Scrape (built-in, with Cancel & Keep)
+	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Scan & Scrape");
+	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_SCRAPER__");
+	cfg->tool_count++;
+
 	char tools_dir[256];
 	snprintf(tools_dir, sizeof(tools_dir), "%s/Tools/%s", SDCARD_PATH, PLATFORM);
 	DIR* dh = opendir(tools_dir);
@@ -1043,6 +1042,7 @@ static void populateBrickedTools(BrickedSettingsState* cfg) {
 		struct dirent* dp;
 		while ((dp = readdir(dh)) != NULL && cfg->tool_count < BRICKED_SCAN_MAX) {
 			if (hide(dp->d_name) || !suffixMatch(".pak", dp->d_name)) continue;
+			if (strcmp(dp->d_name, "Scan & Scrape.pak") == 0) continue;
 			char full[256];
 			snprintf(full, sizeof(full), "%s/%s", tools_dir, dp->d_name);
 			int dup = 0;
@@ -2464,6 +2464,273 @@ static void drawBrickedPausedDock(SDL_Surface* target) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Native Hammer Metal Box-Art Scraper (with instant B: Cancel & Keep)
+// ---------------------------------------------------------------------------
+typedef struct {
+	char dir_path[256];
+	char rom_name[256];
+	char stem[256];
+	char sys_name[64];
+} BrickedScrapeItem;
+
+typedef struct {
+	BrickedScrapeItem* items;
+	int total;
+	int done;
+	int scraped;
+	int failed;
+	volatile int cancel;
+	volatile int finished;
+	char status[64];
+	char current[128];
+	char last_saved_art[512];
+	int  art_dirty;
+	SDL_mutex* mtx;
+} BrickedScrapeCtx;
+
+static const char* brickedMapLibretroSystem(const char* emu) {
+	if (!emu || !emu[0]) return NULL;
+	if (strcasecmp(emu, "GBA") == 0 || strcasecmp(emu, "MGBA") == 0) return "Nintendo - Game Boy Advance";
+	if (strcasecmp(emu, "GB") == 0) return "Nintendo - Game Boy";
+	if (strcasecmp(emu, "GBC") == 0) return "Nintendo - Game Boy Color";
+	if (strcasecmp(emu, "NES") == 0 || strcasecmp(emu, "FC") == 0) return "Nintendo - Nintendo Entertainment System";
+	if (strcasecmp(emu, "SNES") == 0 || strcasecmp(emu, "SFC") == 0) return "Nintendo - Super Nintendo Entertainment System";
+	if (strcasecmp(emu, "MD") == 0 || strcasecmp(emu, "GEN") == 0) return "Sega - Mega Drive - Genesis";
+	if (strcasecmp(emu, "PS") == 0 || strcasecmp(emu, "PSX") == 0) return "Sony - PlayStation";
+	if (strcasecmp(emu, "PCE") == 0) return "NEC - PC Engine - TurboGrafx 16";
+	if (strcasecmp(emu, "GG") == 0) return "Sega - Game Gear";
+	if (strcasecmp(emu, "SMS") == 0) return "Sega - Master System - Mark III";
+	if (strcasecmp(emu, "N64") == 0) return "Nintendo - Nintendo 64";
+	if (strcasecmp(emu, "NDS") == 0) return "Nintendo - Nintendo DS";
+	if (strcasecmp(emu, "NGP") == 0 || strcasecmp(emu, "NGPC") == 0) return "SNK - Neo Geo Pocket Color";
+	if (strcasecmp(emu, "WS") == 0 || strcasecmp(emu, "WSC") == 0) return "Bandai - WonderSwan Color";
+	if (strcasecmp(emu, "PICO") == 0) return "PICO-8";
+	if (strcasecmp(emu, "FBA") == 0 || strcasecmp(emu, "MAME") == 0 || strcasecmp(emu, "ARCADE") == 0) return "MAME";
+	return NULL;
+}
+
+static void brickedUrlEncode(const char* in, char* out, size_t out_sz) {
+	size_t j = 0;
+	for (size_t i = 0; in[i] && j + 4 < out_sz; i++) {
+		unsigned char c = (unsigned char)in[i];
+		// Libretro thumbnail convention replaces & * / : ` < > ? \ | with _
+		if (c == '&' || c == '*' || c == '/' || c == ':' || c == '`' || c == '<' || c == '>' || c == '?' || c == '\\' || c == '|') c = '_';
+		if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+			out[j++] = (char)c;
+		} else {
+			snprintf(out + j, out_sz - j, "%%%02X", c);
+			j += 3;
+		}
+	}
+	out[j] = '\0';
+}
+
+static int brickedIsValidPng(const char* path) {
+	FILE* f = fopen(path, "rb");
+	if (!f) return 0;
+	unsigned char hdr[8] = {0};
+	size_t n = fread(hdr, 1, 8, f);
+	fclose(f);
+	return (n == 8 && hdr[0] == 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G');
+}
+
+static int brickedScraperWorker(void* userdata) {
+	BrickedScrapeCtx* ctx = (BrickedScrapeCtx*)userdata;
+	for (int i = 0; i < ctx->total && !ctx->cancel; i++) {
+		BrickedScrapeItem* it = &ctx->items[i];
+		SDL_LockMutex(ctx->mtx);
+		snprintf(ctx->current, sizeof(ctx->current), "%s", it->stem);
+		snprintf(ctx->status, sizeof(ctx->status), "Scraping %s...", it->sys_name);
+		SDL_UnlockMutex(ctx->mtx);
+
+		char media_dir[320], out_png[512], tmp_png[520];
+		snprintf(media_dir, sizeof(media_dir), "%s/.media", it->dir_path);
+		mkdir(media_dir, 0755);
+		snprintf(out_png, sizeof(out_png), "%s/%s.png", media_dir, it->stem);
+		snprintf(tmp_png, sizeof(tmp_png), "%s/%s.png.tmp", media_dir, it->stem);
+
+		if (exists(out_png)) {
+			SDL_LockMutex(ctx->mtx);
+			ctx->done++;
+			SDL_UnlockMutex(ctx->mtx);
+			continue;
+		}
+
+		char enc_sys[192], enc_game[512];
+		brickedUrlEncode(it->sys_name, enc_sys, sizeof(enc_sys));
+		brickedUrlEncode(it->stem, enc_game, sizeof(enc_game));
+
+		const char* folders[2] = { "Named_Boxarts", "Named_Snaps" };
+		int ok = 0;
+		for (int f = 0; f < 2 && !ok && !ctx->cancel; f++) {
+			char cmd[1400];
+			snprintf(cmd, sizeof(cmd),
+			         "curl -k -4 -fsSL --connect-timeout 8 --max-time 15 "
+			         "'https://thumbnails.libretro.com/%s/%s/%s.png' -o '%s' >/dev/null 2>&1",
+			         enc_sys, folders[f], enc_game, tmp_png);
+			if (system(cmd) == 0 && !ctx->cancel && brickedIsValidPng(tmp_png)) {
+				if (rename(tmp_png, out_png) == 0) ok = 1;
+			} else {
+				unlink(tmp_png);
+			}
+		}
+		if (ctx->cancel) { unlink(tmp_png); break; }
+
+		SDL_LockMutex(ctx->mtx);
+		ctx->done++;
+		if (ok) {
+			ctx->scraped++;
+			snprintf(ctx->last_saved_art, sizeof(ctx->last_saved_art), "%s", out_png);
+			ctx->art_dirty = 1;
+		} else {
+			ctx->failed++;
+		}
+		SDL_UnlockMutex(ctx->mtx);
+	}
+	SDL_LockMutex(ctx->mtx);
+	if (ctx->cancel) snprintf(ctx->status, sizeof(ctx->status), "Canceled (%d kept)", ctx->scraped);
+	else snprintf(ctx->status, sizeof(ctx->status), "Complete (%d saved)", ctx->scraped);
+	ctx->finished = 1;
+	SDL_UnlockMutex(ctx->mtx);
+	return 0;
+}
+
+static void runBrickedScraper(void) {
+	if (!WIFI_connected()) {
+		BrickedUI_showToast("Connect Wi-Fi first!", 0xCC2830);
+		BrickedUI_playSFX(BRICKED_SFX_BACK);
+		return;
+	}
+
+	// Collect ROMs missing box art across all ROMS_PATH console folders
+	int cap = 64, count = 0;
+	BrickedScrapeItem* items = malloc(sizeof(BrickedScrapeItem) * (size_t)cap);
+	if (!items) return;
+
+	DIR* rdh = opendir(ROMS_PATH);
+	if (rdh) {
+		struct dirent* rdp;
+		while ((rdp = readdir(rdh)) != NULL) {
+			if (hide(rdp->d_name)) continue;
+			char dir_full[256];
+			snprintf(dir_full, sizeof(dir_full), "%s/%s", ROMS_PATH, rdp->d_name);
+			struct stat st;
+			if (stat(dir_full, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+
+			char emu[64];
+			getEmuName(dir_full, emu);
+			const char* sys_name = brickedMapLibretroSystem(emu);
+			if (!sys_name) continue;
+
+			DIR* fdh = opendir(dir_full);
+			if (!fdh) continue;
+			struct dirent* fdp;
+			while ((fdp = readdir(fdh)) != NULL) {
+				if (hide(fdp->d_name) || isBiosFile(fdp->d_name)) continue;
+				if (suffixMatch(".txt", fdp->d_name) || suffixMatch(".png", fdp->d_name) || suffixMatch(".bmp", fdp->d_name)) continue;
+				char ffull[320];
+				snprintf(ffull, sizeof(ffull), "%s/%s", dir_full, fdp->d_name);
+				if (stat(ffull, &st) != 0 || S_ISDIR(st.st_mode)) continue;
+
+				char stem[256];
+				snprintf(stem, sizeof(stem), "%s", fdp->d_name);
+				char* dot = strrchr(stem, '.');
+				if (dot) *dot = '\0';
+				char art_chk[512];
+				snprintf(art_chk, sizeof(art_chk), "%s/.media/%s.png", dir_full, stem);
+				if (exists(art_chk)) continue;
+
+				if (count >= cap) {
+					cap *= 2;
+					BrickedScrapeItem* ni = realloc(items, sizeof(BrickedScrapeItem) * (size_t)cap);
+					if (!ni) break;
+					items = ni;
+				}
+				snprintf(items[count].dir_path, sizeof(items[count].dir_path), "%s", dir_full);
+				snprintf(items[count].rom_name, sizeof(items[count].rom_name), "%s", fdp->d_name);
+				snprintf(items[count].stem, sizeof(items[count].stem), "%s", stem);
+				snprintf(items[count].sys_name, sizeof(items[count].sys_name), "%s", sys_name);
+				count++;
+			}
+			closedir(fdh);
+		}
+		closedir(rdh);
+	}
+
+	if (count == 0) {
+		free(items);
+		BrickedUI_showToast("All games already have art!", 0x22A062);
+		BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+		return;
+	}
+
+	BrickedScrapeCtx ctx;
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.items = items;
+	ctx.total = count;
+	ctx.mtx = SDL_CreateMutex();
+	snprintf(ctx.status, sizeof(ctx.status), "Starting...");
+
+	SDL_Thread* worker = SDL_CreateThread(brickedScraperWorker, "BrickedScraper", &ctx);
+	SDL_Surface* preview = NULL;
+	int s_dirty = 1, s_show = 0;
+	PAD_reset();
+	while (1) {
+		GFX_startFrame();
+		PAD_poll();
+		PWR_update(&s_dirty, &s_show, NULL, NULL);
+
+		int fin, done, scraped, failed, art_dirty;
+		char status[64], current[128], art_path[512];
+		SDL_LockMutex(ctx.mtx);
+		fin = ctx.finished;
+		done = ctx.done;
+		scraped = ctx.scraped;
+		failed = ctx.failed;
+		art_dirty = ctx.art_dirty;
+		ctx.art_dirty = 0;
+		snprintf(status, sizeof(status), "%s", ctx.status);
+		snprintf(current, sizeof(current), "%s", ctx.current);
+		snprintf(art_path, sizeof(art_path), "%s", ctx.last_saved_art);
+		SDL_UnlockMutex(ctx.mtx);
+
+		if (art_dirty && art_path[0]) {
+			if (preview) { SDL_FreeSurface(preview); preview = NULL; }
+			SDL_Surface* raw = IMG_Load(art_path);
+			if (raw) {
+				preview = SDL_ConvertSurfaceFormat(raw, screen->format->format, 0);
+				SDL_FreeSurface(raw);
+			}
+		}
+
+		if (!fin && PAD_justPressed(BTN_B)) {
+			ctx.cancel = 1;
+			system("killall -9 curl >/dev/null 2>&1");
+			BrickedUI_playSFX(BRICKED_SFX_BACK);
+		}
+		else if (fin && (PAD_justPressed(BTN_A) || PAD_justPressed(BTN_B))) {
+			BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+			break;
+		}
+
+		BrickedUI_setHud(s_show, GetBrightness(), GetVolume());
+		BrickedUI_renderScraper(screen, status, current, done, count, scraped, failed, preview, fin);
+		GFX_flip(screen);
+	}
+
+	ctx.cancel = 1;
+	if (worker) SDL_WaitThread(worker, NULL);
+	if (preview) SDL_FreeSurface(preview);
+	if (ctx.mtx) SDL_DestroyMutex(ctx.mtx);
+	free(items);
+
+	BrickedUI_clearArtCache();
+	bricked_cache_dirty = 1;
+	BrickedUI_invalidateBezel();
+	PAD_reset();
+}
+
 int main (int argc, char *argv[]) {
 	// LOG_info("time from launch to:\n");
 	// unsigned long main_begin = SDL_GetTicks();
@@ -3182,8 +3449,12 @@ int main (int argc, char *argv[]) {
 						else if (bricked_cfg.tab == 4 && is_a && bricked_cfg.idx >= 0 && bricked_cfg.idx < bricked_cfg.tool_count) {
 							BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 							bricked_cfg.open = 0;
-							Entry* pak = Entry_newNamed(bricked_cfg.tool_paths[bricked_cfg.idx], ENTRY_PAK, bricked_cfg.tool_names[bricked_cfg.idx]);
-							if (pak) { Entry_open(pak); Entry_free(pak); }
+							if (strcmp(bricked_cfg.tool_paths[bricked_cfg.idx], "__BRICKED_SCRAPER__") == 0) {
+								runBrickedScraper();
+							} else {
+								Entry* pak = Entry_newNamed(bricked_cfg.tool_paths[bricked_cfg.idx], ENTRY_PAK, bricked_cfg.tool_names[bricked_cfg.idx]);
+								if (pak) { Entry_open(pak); Entry_free(pak); }
+							}
 						}
 						(void)is_r;
 						dirty = 1;

@@ -77,11 +77,15 @@ void Config_syncFrontend(char* key, int value) {
 			char** overlayList = config.frontend.options[FE_OPT_OVERLAY].values;
 			int count = 0;
 			while (overlayList && overlayList[count]) count++;
+			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
 			if (screen_scaling == SCALE_NATIVE && overlay >= 0 && overlay < count) {
 				GFX_setOverlay(overlayList[overlay], core.tag);
+				cfg_screeny = is_gba ? 112 : 64;
 			} else {
 				GFX_setOverlay("None", core.tag);
+				cfg_screeny = 64;
 			}
+			GFX_setOffsetY(cfg_screeny);
 		}
 		renderer.dst_p = 0;
 		i = FE_OPT_SCALING;

@@ -1496,10 +1496,13 @@ void Menu_loop(void) {
 	int count = 0;
 	char** overlayList = config.frontend.options[FE_OPT_OVERLAY].values;
 	while ( overlayList && overlayList[count]) count++;
+	int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
 	if (screen_scaling == SCALE_NATIVE && overlay >= 0 && overlay < count) {
 		GFX_setOverlay(overlayList[overlay],core.tag);
+		cfg_screeny = is_gba ? 112 : 64;
 	} else {
 		GFX_setOverlay("None",core.tag);
+		cfg_screeny = 64;
 	}
 
 	GFX_setOffsetX(cfg_screenx);

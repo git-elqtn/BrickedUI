@@ -4136,6 +4136,7 @@ int PWR_ignoreSettingInput(int btn, int show_setting)
 
 extern void BrickedUI_renderPowerModal(SDL_Surface* target, int selected) __attribute__((weak));
 extern void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct) __attribute__((weak));
+extern void BrickedUI_forceSyncLED(void) __attribute__((weak));
 extern void BrickedUI_invalidateBezel(void) __attribute__((weak));
 
 static int PWR_showPowerModal(void)
@@ -4145,6 +4146,7 @@ static int PWR_showPowerModal(void)
 	int mdirty = 1;
 	int choice = -1;
 	PAD_reset();
+	PLAT_clearNotificationSurface();
 	PLAT_clearLayers(0);
 	if (BrickedUI_invalidateBezel) BrickedUI_invalidateBezel();
 	while (1)
@@ -4277,9 +4279,9 @@ void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PW
 
 	// TODO: only delay hiding setting changes if that setting didn't require a modifier button be held, otherwise release as soon as modifier is released
 
-	int delay_settings = BTN_MOD_BRIGHTNESS == BTN_MENU; // when both volume and brighness require a modifier hide settings as soon as it is released
-#define SETTING_DELAY 500
-	if (show_setting && (now - setting_shown_at >= SETTING_DELAY || !delay_settings) && !PAD_isPressed(BTN_MOD_VOLUME) && !PAD_isPressed(BTN_MOD_BRIGHTNESS) && !PAD_isPressed(BTN_MOD_COLORTEMP))
+	int delay_settings = (BTN_MOD_BRIGHTNESS == BTN_MENU || BTN_MOD_BRIGHTNESS == BTN_SELECT);
+#define SETTING_DELAY 700
+	if (show_setting && (now - setting_shown_at >= SETTING_DELAY) && !PAD_isPressed(BTN_MOD_PLUS) && !PAD_isPressed(BTN_MOD_MINUS))
 	{
 		show_setting = 0;
 		dirty = 1;
@@ -4287,30 +4289,29 @@ void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PW
 
 	if (!show_setting && !PAD_isPressed(BTN_MOD_VOLUME) && !PAD_isPressed(BTN_MOD_BRIGHTNESS) && !PAD_isPressed(BTN_MOD_COLORTEMP))
 	{
-		mod_unpressed_at = now; // this feels backwards but is correct
+		mod_unpressed_at = now;
 	}
 
-#define MOD_DELAY 250
-	if (
-		(
-			(PAD_isPressed(BTN_MOD_VOLUME) || PAD_isPressed(BTN_MOD_BRIGHTNESS) || PAD_isPressed(BTN_MOD_COLORTEMP)) &&
-			(!delay_settings || now - mod_unpressed_at >= MOD_DELAY)) ||
-		((!BTN_MOD_VOLUME || !BTN_MOD_BRIGHTNESS || !BTN_MOD_COLORTEMP) && (PAD_justRepeated(BTN_MOD_PLUS) || PAD_justRepeated(BTN_MOD_MINUS))))
+	static int prev_brt = -1, prev_vol = -1;
+	int cur_brt = InitializedSettings() ? GetBrightness() : -1;
+	int cur_vol = InitializedSettings() ? GetVolume() : -1;
+	int brt_changed = (prev_brt != -1 && cur_brt != prev_brt);
+	int vol_changed = (prev_vol != -1 && cur_vol != prev_vol);
+	prev_brt = cur_brt;
+	prev_vol = cur_vol;
+
+	if (brt_changed || ((PAD_justRepeated(BTN_MOD_PLUS) || PAD_justRepeated(BTN_MOD_MINUS)) && (PAD_isPressed(BTN_MOD_BRIGHTNESS) || PAD_isPressed(BTN_MENU))))
 	{
 		setting_shown_at = now;
-		if (PAD_isPressed(BTN_MOD_BRIGHTNESS))
-		{
-			show_setting = 1;
-		}
-		else if (PAD_isPressed(BTN_MOD_COLORTEMP))
-		{
-			show_setting = 3;
-		}
-		else
-		{
-			show_setting = 2;
-		}
+		show_setting = 1;
 	}
+	else if (vol_changed || (PAD_justRepeated(BTN_MOD_PLUS) || PAD_justRepeated(BTN_MOD_MINUS)))
+	{
+		setting_shown_at = now;
+		show_setting = 2;
+	}
+	(void)delay_settings;
+	(void)mod_unpressed_at;
 
 	if (InitializedSettings())
 	{
@@ -4412,7 +4413,8 @@ static void PWR_enterSleep(void)
 #else
 	SND_pauseAudio(true);
 #endif
-	LEDS_pushProfileOverride(LIGHT_PROFILE_SLEEP);
+	// Under BrickedUI, turn LEDs cleanly off during sleep so disabled zones never light up
+	LEDS_pushProfileOverride(BrickedUI_syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
 	if (GetHDMI())
 	{
 		PLAT_clearVideo(gfx.screen);
@@ -4439,7 +4441,8 @@ static void PWR_enterSleep(void)
 static void PWR_exitSleep(void)
 {
 	pwr.resume_tick = SDL_GetTicks();
-	LEDS_popProfileOverride(LIGHT_PROFILE_SLEEP);
+	LEDS_popProfileOverride(BrickedUI_syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
+	if (BrickedUI_forceSyncLED) BrickedUI_forceSyncLED();
 
 	PWR_updateFrequency(-1, true);
 
