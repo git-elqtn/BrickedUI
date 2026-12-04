@@ -109,12 +109,6 @@ static Uint32 mapRGB24(SDL_Surface* s, uint32_t rgb) {
 void BrickedUI_drawHammerChrome(SDL_Surface* target, uint32_t accent_rgb,
                                 int has_thumb, const char* status_label) {
 	if (!target) return;
-	// Subtle brushed CNC Hammer Metal micro-grain lines across background
-	Uint32 grain = SDL_MapRGBA(target->format, 255, 255, 255, 10);
-	for (int y = SCALE1(PADDING + PILL_SIZE); y < target->h - SCALE1(PADDING + PILL_SIZE); y += SCALE1(3)) {
-		SDL_Rect line = { 0, y, target->w, 1 };
-		SDL_FillRect(target, &line, grain);
-	}
 	// Right-side chamfered showcase accent strip when game art is visible
 	if (has_thumb) {
 		int split_x = (int)(target->w * 0.60);
