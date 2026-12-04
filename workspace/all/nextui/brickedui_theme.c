@@ -1304,9 +1304,9 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 static void present240x160(SDL_Surface* target) {
 	if (!target || !gba_fb) return;
 
-	// Draw matte-black bezel + GBA logo ONCE per target surface (zero per-frame 786k alpha blend!)
+	// Draw pure #000000 black bezel + silk-screened GBA logo ONCE per target surface
 	if (!bezel_drawn || bezel_last_target != target) {
-		SDL_FillRect(target, NULL, rgb24(target, 0x121315));
+		SDL_FillRect(target, NULL, rgb24(target, 0x000000));
 		if (!bezel_tried) {
 			bezel_tried = 1;
 			char bz_path[512];
@@ -1327,14 +1327,23 @@ static void present240x160(SDL_Surface* target) {
 		bezel_last_target = target;
 	}
 
-	// Fast 4x integer AGB-001 reflective TFT LCD pixel-grid blit for 1024x768 (32-bit)
+	// Fast 4x integer AGB-001 reflective TFT LCD pixel-grid blit + recessed inner shadow
 	if (target->w == 1024 && target->h == 768 && target->format->BytesPerPixel == 4 && gba_fb->format->BytesPerPixel == 4) {
+		// Precomputed recessed glass-lens inner shadow multipliers (0..256) matching the bezel PNGs
+		static const uint16_t sh_top[4]   = { 132, 184, 224, 248 }; // top 4 GBA rows (16 screen px)
+		static const uint16_t sh_bot[2]   = { 236, 206 };           // bottom 2 GBA rows (8 screen px)
+		static const uint16_t sh_side[3]  = { 172, 220, 246 };      // left/right 3 GBA cols (12 screen px)
+
 		const uint32_t* src_px = (const uint32_t*)gba_fb->pixels;
 		int src_pitch = gba_fb->pitch / 4;
 		uint32_t* dst_px = (uint32_t*)target->pixels;
 		int dst_pitch = target->pitch / 4;
 
 		for (int sy = 0; sy < 160; sy++) {
+			uint32_t y_mul = 256;
+			if (sy < 4) y_mul = sh_top[sy];
+			else if (sy >= 158) y_mul = sh_bot[sy - 158];
+
 			const uint32_t* srow = src_px + sy * src_pitch;
 			int dy0 = 32 + sy * 4;
 			uint32_t* d0 = dst_px + (dy0 + 0) * dst_pitch + 32;
@@ -1347,6 +1356,17 @@ static void present240x160(SDL_Surface* target) {
 				uint32_t r = (p >> 16) & 0xFF;
 				uint32_t g = (p >> 8) & 0xFF;
 				uint32_t b = p & 0xFF;
+
+				// Apply recessed LCD inner shadow near viewport edges
+				uint32_t x_mul = 256;
+				if (sx < 3) x_mul = sh_side[sx];
+				else if (sx >= 237) x_mul = sh_side[239 - sx];
+				if (y_mul != 256 || x_mul != 256) {
+					uint32_t m = (y_mul * x_mul) >> 8;
+					r = (r * m) >> 8;
+					g = (g * m) >> 8;
+					b = (b * m) >> 8;
+				}
 
 				// Subtle warm reflective AGB-001 TFT color cast + RGB subpixel triad
 				uint32_t r0 = r;
