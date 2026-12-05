@@ -516,6 +516,7 @@ static char bricked_suspended_rom[256] = {0};
 static char bricked_suspended_shot[256] = {0};
 static SDL_Surface* bricked_suspended_surf = NULL;
 static int bricked_just_shrunk = 0;
+static int bricked_just_exited = 0;
 static uint32_t bricked_menu_press_ms = 0;
 static int bricked_menu_hold_fired = 0;
 static BrickedViewMode bricked_view_mode = BRICKED_VIEW_LIST;
@@ -1546,9 +1547,13 @@ static void openRom(char* path, char* last) {
 			if (paused_in_ram) {
 				snprintf(bricked_suspended_rom, sizeof(bricked_suspended_rom), "%s", sd_path);
 				if (bricked_suspended_surf) { SDL_FreeSurface(bricked_suspended_surf); bricked_suspended_surf = NULL; }
+				bricked_just_shrunk = 1;
+				bricked_just_exited = 0;
 			} else {
 				bricked_suspended_rom[0] = '\0';
 				if (bricked_suspended_surf) { SDL_FreeSurface(bricked_suspended_surf); bricked_suspended_surf = NULL; }
+				bricked_just_shrunk = 0;
+				bricked_just_exited = 1;
 			}
 			startgame = 0;
 			bricked_cache_dirty = 1;
@@ -3225,6 +3230,12 @@ static void runBrickedScraper(void) {
 }
 
 
+static void brickedBeforeSleep(void) {
+#ifdef BRICKED_EMBEDDED_MINARCH
+	Minarch_savePausedStateToDisk();
+#endif
+}
+
 int main (int argc, char *argv[]) {
 	// Keep malloc arenas & thread stacks out of dynarec JIT range (required for gpsp in unified process)
 #ifdef __GLIBC__
@@ -3363,7 +3374,7 @@ int main (int argc, char *argv[]) {
 		int selected = top->selected;
 		int total = top->entries->count;
 
-		PWR_update(&dirty, &show_setting, NULL, NULL);
+		PWR_update(&dirty, &show_setting, brickedBeforeSleep, NULL);
 
 		// user-assignable buttons, handled before the per-screen input so they work
 		// from the game list, the game switcher and the quick menu alike.
@@ -3533,9 +3544,12 @@ int main (int argc, char *argv[]) {
 					// BrickedUI: Long-press MENU resumes pinned PAUSED game (instant in-RAM if live!)
 					bricked_menu_hold_fired = 1;
 					int in_ram = 0;
+					SDL_Surface* rshot = bricked_suspended_surf;
 #ifdef BRICKED_EMBEDDED_MINARCH
 					in_ram = (Minarch_hasPausedGame() && exactMatch((char*)Minarch_getPausedRomPath(), bricked_suspended_rom));
+					if (Minarch_getPausedScreenshot()) rshot = Minarch_getPausedScreenshot();
 #endif
+					BrickedUI_playShrinkAnim(screen, rshot, bricked_view_mode, 1);
 					readyResumePath(bricked_suspended_rom, ENTRY_ROM);
 					should_resume = in_ram ? 0 : can_resume;
 					startgame = 1;
@@ -4226,10 +4240,14 @@ int main (int argc, char *argv[]) {
 				else if (total>0 && entry && PAD_justPressed(BTN_A)) {
 					if (entry->type == ENTRY_ROM) {
 						int in_ram_resume = 0;
+						SDL_Surface* rshot = bricked_suspended_surf;
 #ifdef BRICKED_EMBEDDED_MINARCH
 						in_ram_resume = (Minarch_hasPausedGame() && exactMatch((char*)Minarch_getPausedRomPath(), entry->path));
+						if (Minarch_getPausedScreenshot()) rshot = Minarch_getPausedScreenshot();
 #endif
-						if (!in_ram_resume) {
+						if (in_ram_resume) {
+							BrickedUI_playShrinkAnim(screen, rshot, bricked_view_mode, 1);
+						} else {
 							char ap[512] = {0}, pc[512];
 							strncpy(pc, entry->path, sizeof(pc) - 1); pc[sizeof(pc) - 1] = '\0';
 							char* sl = strrchr(pc, '/');
@@ -4272,6 +4290,7 @@ int main (int argc, char *argv[]) {
 		}
 
 		if(dirty) {
+			int bricked_skip_flip = 0;
 			SDL_Surface *tmpOldScreen = NULL;
 			SDL_Surface * switcherSur = NULL;
 			// NOTE:22 This causes slowdown when CFG_getMenuTransitions is set to false because animationdirection turns > 0 somewhere but is never set back to 0 and so this code runs on every action, will fix later
@@ -4687,7 +4706,15 @@ int main (int argc, char *argv[]) {
 				                     bricked_cart_mode, paused_surf,
 				                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, &bricked_cfg, bricked_bat_pct);
 				BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', bricked_bat_pct);
-				bricked_just_shrunk = 0;
+				if (bricked_just_shrunk) {
+					BrickedUI_playShrinkAnim(screen, paused_surf, bricked_view_mode, 0);
+					bricked_just_shrunk = 0;
+					bricked_skip_flip = 1;
+				} else if (bricked_just_exited) {
+					BrickedUI_playFadeInHome(screen);
+					bricked_just_exited = 0;
+					bricked_skip_flip = 1;
+				}
 				lastScreen = SCREEN_GAMELIST;
 			}
 
@@ -4790,7 +4817,7 @@ int main (int argc, char *argv[]) {
 				}
 				SDL_UnlockMutex(animMutex);
 			}
-			if(!startgame) // dont flip if game gonna start
+			if(!startgame && !bricked_skip_flip) // dont flip if game gonna start or transition already flipped
 				GFX_flip(screen);
 
 			dirty = 0;

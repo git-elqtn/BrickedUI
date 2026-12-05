@@ -432,6 +432,9 @@ static int minarch_paused_in_ram = 0;
 static char minarch_paused_rom[MAX_PATH] = {0};
 static char minarch_paused_core[MAX_PATH] = {0};
 static SDL_Surface* minarch_paused_shot = NULL;
+static int last_applied_scale = -1;
+static int last_applied_bezel = -1;
+static int last_applied_preset = -1;
 
 int Minarch_hasPausedGame(void) {
 	return minarch_paused_in_ram;
@@ -445,11 +448,20 @@ SDL_Surface* Minarch_getPausedScreenshot(void) {
 	return minarch_paused_shot;
 }
 
+void Minarch_savePausedStateToDisk(void) {
+	if (!minarch_paused_in_ram || !core.initialized) return;
+	SRAM_write();
+	RTC_write();
+	State_autosave();
+	putFile(AUTO_RESUME_PATH, game.path + strlen(SDCARD_PATH));
+}
+
 void Minarch_unloadPausedGame(int save_state_first) {
 	if (!minarch_paused_in_ram) return;
 	if (save_state_first && core.initialized) {
 		SRAM_write();
 		RTC_write();
+		State_autosave();
 	}
 	Perf_setCPUMonitorEnabled(0);
 	Video_cleanup();
@@ -474,17 +486,22 @@ void Minarch_unloadPausedGame(int save_state_first) {
 	minarch_paused_in_ram = 0;
 	minarch_paused_rom[0] = '\0';
 	minarch_paused_core[0] = '\0';
+	last_applied_scale = -1;
+	last_applied_bezel = -1;
+	last_applied_preset = -1;
 	if (minarch_paused_shot) {
 		SDL_FreeSurface(minarch_paused_shot);
 		minarch_paused_shot = NULL;
 	}
 }
 
-static void minarchRestoreHomeDisplay(SDL_Surface** shared_screen, const char* tag_for_overlay) {
+static void minarchRestoreHomeDisplay(SDL_Surface** shared_screen, const char* tag_for_overlay, int keep_overlay_warm) {
 	PLAT_clearNotificationSurface();
 	GFX_clearLayers(LAYER_ALL);
 	GFX_clearShaders();
-	GFX_setOverlay("None", (tag_for_overlay && tag_for_overlay[0]) ? tag_for_overlay : "GBA");
+	if (!keep_overlay_warm) {
+		GFX_setOverlay("None", (tag_for_overlay && tag_for_overlay[0]) ? tag_for_overlay : "GBA");
+	}
 	GFX_setOffsetX(64);
 	GFX_setOffsetY(64);
 	GFX_setEffect(EFFECT_NONE);
@@ -536,13 +553,23 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		}
 
 		GFX_setMode(MODE_MENU);
-		GFX_clearAll();
-		GFX_clearLayers(LAYER_ALL);
 
-		// Re-apply global Display settings (Scale / Bezel / LCD preset) in case changed on Home
-		initShaders();
-		applyShaderSettings();
-		BrickedDisplay_loadGamePrefs();
+		// Fast path: if Display settings (Scale / Bezel / LCD preset) did not change on Home,
+		// skip shader recompilation, disk config reload, and 4x black-frame GFX_clearAll() stalls!
+		int cur_scale = BrickedUI_getDisplayScale();
+		int cur_bezel = BrickedUI_getBezelStyle();
+		int cur_preset = BrickedUI_getDisplayPreset();
+		if (cur_scale != last_applied_scale || cur_bezel != last_applied_bezel || cur_preset != last_applied_preset) {
+			initShaders();
+			applyShaderSettings();
+			BrickedDisplay_loadGamePrefs();
+			last_applied_scale = cur_scale;
+			last_applied_bezel = cur_bezel;
+			last_applied_preset = cur_preset;
+			renderer.dst_p = 0;
+		} else {
+			GFX_resetShaders();
+		}
 		{
 			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
 			if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
@@ -551,7 +578,6 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 			GFX_setOffsetX(cfg_screenx);
 			GFX_setOffsetY(cfg_screeny);
 		}
-		renderer.dst_p = 0;
 		Video_resetFade(1); // 1-frame instant resume, zero fade delay
 
 		SND_overrideMute(1);
@@ -594,14 +620,14 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 
 		Core_open(core_path, tag_name);
 		if (!core.handle) {
-			minarchRestoreHomeDisplay(shared_screen, tag_name);
+			minarchRestoreHomeDisplay(shared_screen, tag_name, 0);
 			return 0;
 		}
 
 		Game_open((char*)rom_path);
 		if (!game.is_open) {
 			Core_close();
-			minarchRestoreHomeDisplay(shared_screen, tag_name);
+			minarchRestoreHomeDisplay(shared_screen, tag_name, 0);
 			return 0;
 		}
 
@@ -644,7 +670,6 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		PWR_disableAutosleep();
 		PWR_updateFrequency(PWR_UPDATE_FREQ_INGAME, 0);
 
-		GFX_clearAll();
 		GFX_clearLayers(LAYER_ALL);
 		GFX_clear(screen);
 
@@ -655,6 +680,9 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		Config_readOptions();
 		applyShaderSettings();
 		BrickedDisplay_loadGamePrefs();
+		last_applied_scale = BrickedUI_getDisplayScale();
+		last_applied_bezel = BrickedUI_getBezelStyle();
+		last_applied_preset = BrickedUI_getDisplayPreset();
 		{
 			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
 			if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
@@ -738,6 +766,9 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 			RA_idle();
 			PWR_updateFrequency(PWR_UPDATE_FREQ_INGAME, 0);
 			has_pending_opt_change = config.core.changed;
+			last_applied_scale = BrickedUI_getDisplayScale();
+			last_applied_bezel = BrickedUI_getBezelStyle();
+			last_applied_preset = BrickedUI_getDisplayPreset();
 			chooseSyncRef();
 		}
 
@@ -751,7 +782,8 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 	}
 
 	if (bricked_shrink_exit) {
-		// Pause in RAM -> capture live frame for Home PAUSED dock -> flush SRAM/state safety net
+		// Instant Pause-in-RAM: capture live GPU frame + flush SRAM (~5ms total, zero slow state compression!)
+		// Full save state to disk is deferred to Deep Sleep (before_sleep) or game switch/shutdown.
 		int cw = 0, ch = 0;
 		unsigned char* pixels = GFX_GL_screenCapture(&cw, &ch);
 		if (minarch_paused_shot) {
@@ -775,25 +807,43 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 
 		SRAM_write();
 		RTC_write();
-		newScreenshot = 1;
-		Menu_saveState();
 		putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
 
 		minarch_paused_in_ram = 1;
 		snprintf(minarch_paused_rom, sizeof(minarch_paused_rom), "%s", rom_path);
 		snprintf(minarch_paused_core, sizeof(minarch_paused_core), "%s", core_path);
 
-		minarchRestoreHomeDisplay(shared_screen, core.tag);
+		// Keep bezel overlay texture warm in VRAM so RAM Resume is instant on Frame 1
+		minarchRestoreHomeDisplay(shared_screen, core.tag, 1);
 		return 1; // Paused live in RAM
 	}
 
-	// Full Quit: tear down core & ROM cleanly without tearing down EGL/SDL/PWR
+	// Full Quit: capture last frame -> smooth 60fps collapse transition immediately -> unload core/ROM
+	int qcw = 0, qch = 0;
+	unsigned char* qpx = GFX_GL_screenCapture(&qcw, &qch);
+	SDL_Surface* quit_shot = NULL;
+	if (qpx && qcw > 0 && qch > 0) {
+		SDL_Surface* raw = SDL_CreateRGBSurfaceWithFormatFrom(
+			qpx, qcw, qch, 32, qcw * 4, SDL_PIXELFORMAT_ABGR8888
+		);
+		if (raw) {
+			quit_shot = SDL_ConvertSurfaceFormat(raw, screen->format->format, 0);
+			SDL_FreeSurface(raw);
+		}
+		free(qpx);
+	}
 	char last_tag[16] = {0};
 	snprintf(last_tag, sizeof(last_tag), "%s", core.tag);
+
+	SND_overrideMute(1);
+	minarchRestoreHomeDisplay(shared_screen, last_tag, 0);
+	BrickedUI_playPowerOffCollapse(screen, quit_shot);
+	if (quit_shot) SDL_FreeSurface(quit_shot);
+
 	minarch_paused_in_ram = 1;
 	Minarch_unloadPausedGame(0);
 	unlink(BRICKED_SUSPENDED_PATH);
-	minarchRestoreHomeDisplay(shared_screen, last_tag);
+	PAD_reset();
 	return 0;
 }
 

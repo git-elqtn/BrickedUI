@@ -1,6 +1,7 @@
 #include <dlfcn.h>
 #include <libgen.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "ma_internal.h"
 #include "ma_saves.h"
@@ -10,6 +11,19 @@
 #include "ma_cheats.h"
 #include "ma_core.h"
 
+static void mkdir_p(const char* path) {
+	if (!path || !path[0]) return;
+	char tmp[MAX_PATH];
+	snprintf(tmp, sizeof(tmp), "%s", path);
+	for (char* p = tmp + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			mkdir(tmp, 0755);
+			*p = '/';
+		}
+	}
+	mkdir(tmp, 0755);
+}
 
 void Core_getName(char* in_name, char* out_name) {
 	strcpy(out_name, basename(in_name));
@@ -77,9 +91,8 @@ void Core_open(const char* core_path, const char* tag_name) {
 	sprintf((char*)core.cheats_dir, SDCARD_PATH "/Cheats/%s", core.tag);
 	sprintf((char*)core.overlays_dir, SDCARD_PATH "/Overlays/%s", core.tag);
 	
-	char cmd[512];
-	sprintf(cmd, "mkdir -p \"%s\"; mkdir -p \"%s\"", core.config_dir, core.states_dir);
-	system(cmd);
+	mkdir_p(core.config_dir);
+	mkdir_p(core.states_dir);
 
 	set_environment_callback(environment_callback);
 	set_video_refresh_callback(video_refresh_callback);

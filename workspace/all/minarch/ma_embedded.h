@@ -9,6 +9,7 @@ int Minarch_hasPausedGame(void);
 const char* Minarch_getPausedRomPath(void);
 SDL_Surface* Minarch_getPausedScreenshot(void);
 int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, const char* rom_path, const char* tag_name, int resume_slot);
+void Minarch_savePausedStateToDisk(void);
 void Minarch_unloadPausedGame(int save_state_first);
 
 #endif

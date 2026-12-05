@@ -2039,54 +2039,136 @@ static void present240x160(SDL_Surface* target) {
 	SDL_BlitScaled(gba_fb, NULL, target, &dst);
 }
 
-static void fadeToBlack240(SDL_Surface* target, SDL_Surface* snap) {
-	if (!target || !gba_fb) return;
-	for (int f = 1; f <= 6; f++) {
-		if (snap) SDL_BlitSurface(snap, NULL, gba_fb, NULL);
-		uint8_t a = (f >= 6) ? 255 : (uint8_t)(f * 42);
-		if (a >= 255) fillRect(gba_fb, 0, 0, 240, 160, 0x000000);
-		else blendRect(gba_fb, 0, 0, 240, 160, 0x000000, a);
-		present240x160(target);
-		GFX_flip(target);
-		SDL_Delay(14);
-	}
+static float easeOutCubic(float t) {
+	float u = 1.0f - t;
+	return 1.0f - u * u * u;
 }
 
 // ---------------------------------------------------------------------------
-// Clean Fade-to-Black Game Launch / Exit / Resume Transitions (Zero chop!)
+// Silky 60Hz Vsync-Locked Transitions (Launch / Quit / Shrink-to-Dock / Resume / Fade-In)
+// Zero SDL_Delay() stutter — paced directly by hardware VSYNC_STRICT GFX_flip().
 // ---------------------------------------------------------------------------
 void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
                               int cart_mode, int slot_num) {
-	(void)item; (void)cart_mode; (void)slot_num;
+	(void)cart_mode; (void)slot_num;
 	if (!target || !gba_fb) return;
 	BrickedUI_playSFX(BRICKED_SFX_LAUNCH);
 	SDL_Surface* snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
-	fadeToBlack240(target, snap);
+	SDL_Surface* art = getCachedArt(item ? item->art_path : NULL);
+	uint32_t mood = pickGameMood(item ? item->title : NULL, NULL, NULL, NULL);
+
+	const int frames = 7;
+	for (int f = 1; f <= frames; f++) {
+		float e = easeOutCubic((float)f / (float)frames);
+		if (f == frames) {
+			fillRect(gba_fb, 0, 0, 240, 160, 0x000000);
+		} else {
+			if (snap) SDL_BlitSurface(snap, NULL, gba_fb, NULL);
+			blendRect(gba_fb, 0, 0, 240, 160, 0x06080C, (uint8_t)(e * 238.0f));
+			if (art) {
+				int sz = 72 + (int)(e * 68.0f);
+				int ax = 120 - sz / 2;
+				int ay = 80 - sz / 2;
+				fillRect(gba_fb, ax - 2, ay - 2, sz + 4, sz + 4, mood);
+				SDL_Rect dst = { ax, ay, sz, sz };
+				SDL_BlitScaled(art, NULL, gba_fb, &dst);
+				if (f >= 4) {
+					uint8_t fa = (uint8_t)(((f - 3) * 255) / 4);
+					blendRect(gba_fb, ax - 2, ay - 2, sz + 4, sz + 4, 0x06080C, fa);
+				}
+			}
+		}
+		present240x160(target);
+		GFX_flip(target);
+	}
 	if (snap) SDL_FreeSurface(snap);
 }
 
 void BrickedUI_playPowerOffCollapse(SDL_Surface* target, SDL_Surface* game_frame) {
 	if (!target || !gba_fb) return;
-	BrickedUI_playSFX(BRICKED_SFX_SHRINK);
-	if (game_frame) {
-		SDL_Rect full = { 0, 0, 240, 160 };
-		SDL_BlitScaled(game_frame, NULL, gba_fb, &full);
-	} else {
-		fillRect(gba_fb, 0, 0, 240, 160, 0x000000);
+	BrickedUI_playSFX(BRICKED_SFX_QUIT);
+	const int frames = 7;
+	for (int f = 1; f <= frames; f++) {
+		float e = easeOutCubic((float)f / (float)frames);
+		fillRect(gba_fb, 0, 0, 240, 160, 0x080A0E);
+		if (game_frame && f < frames) {
+			float sc = 1.0f - e * 0.14f;
+			int rw = (int)(240.0f * sc);
+			int rh = (int)(160.0f * sc);
+			int rx = (240 - rw) / 2;
+			int ry = (160 - rh) / 2;
+			SDL_Rect dst = { rx, ry, rw, rh };
+			SDL_BlitScaled(game_frame, NULL, gba_fb, &dst);
+			blendRect(gba_fb, rx, ry, rw, rh, 0x080A0E, (uint8_t)(e * 242.0f));
+		}
+		present240x160(target);
+		GFX_flip(target);
 	}
-	SDL_Surface* snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
-	fadeToBlack240(target, snap);
-	if (snap) SDL_FreeSurface(snap);
 }
 
 void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
                               BrickedViewMode view_mode, int expanding) {
-	(void)paused_shot; (void)view_mode;
 	if (!target || !gba_fb) return;
 	BrickedUI_playSFX(expanding ? BRICKED_SFX_RESUME : BRICKED_SFX_SHRINK);
+	SDL_Surface* bg_snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
+	const BrickedTheme* th = &THEMES[cur_theme];
+
+	// Exact PAUSED dock thumbnail coordinates matching drawPinnedDock240()
+	int dx = (view_mode == BRICKED_VIEW_LIST) ? 162 : 186;
+	int dy = (view_mode == BRICKED_VIEW_LIST) ? 98  : 112;
+	int dw = (view_mode == BRICKED_VIEW_LIST) ? 63  : 48;
+	int dh = (view_mode == BRICKED_VIEW_LIST) ? 42  : 32;
+
+	const int frames = 7;
+	for (int f = 1; f <= frames; f++) {
+		float e = easeOutCubic((float)f / (float)frames);
+		float p = expanding ? e : (1.0f - e); // 0 = docked thumbnail, 1 = full 240x160 game
+
+		if (bg_snap) SDL_BlitSurface(bg_snap, NULL, gba_fb, NULL);
+
+		if (paused_shot) {
+			if (!expanding && f == frames) {
+				// Final frame of Pause-to-Home: cleanly reveal the sculpted PAUSED dock card
+			} else {
+				uint8_t dim = (uint8_t)(p * 176.0f);
+				if (dim > 4) blendRect(gba_fb, 0, 0, 240, 160, 0x080B10, dim);
+
+				int rx = dx + (int)((0 - dx) * p);
+				int ry = dy + (int)((0 - dy) * p);
+				int rw = dw + (int)((240 - dw) * p);
+				int rh = dh + (int)((160 - dh) * p);
+				if (rw < 238) {
+					fillRect(gba_fb, rx - 2, ry - 2, rw + 4, rh + 4, 0x14181E);
+					fillRect(gba_fb, rx - 1, ry - 1, rw + 2, rh + 2, th->accent);
+				}
+				SDL_Rect dst = { rx, ry, rw, rh };
+				SDL_BlitScaled(paused_shot, NULL, gba_fb, &dst);
+			}
+		} else {
+			uint8_t a = expanding ? (uint8_t)(e * 255.0f) : (uint8_t)((1.0f - e) * 235.0f);
+			if (a > 0) blendRect(gba_fb, 0, 0, 240, 160, 0x080A0E, a);
+		}
+		present240x160(target);
+		GFX_flip(target);
+	}
+	if (bg_snap) SDL_FreeSurface(bg_snap);
+}
+
+void BrickedUI_playFadeInHome(SDL_Surface* target) {
+	if (!target || !gba_fb) return;
 	SDL_Surface* snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
-	fadeToBlack240(target, snap);
-	if (snap) SDL_FreeSurface(snap);
+	if (!snap) return;
+	const int frames = 5;
+	for (int f = 1; f <= frames; f++) {
+		float e = easeOutCubic((float)f / (float)frames);
+		SDL_BlitSurface(snap, NULL, gba_fb, NULL);
+		if (f < frames) {
+			blendRect(gba_fb, 0, 0, 240, 160, 0x080A0E, (uint8_t)((1.0f - e) * 235.0f));
+		}
+		present240x160(target);
+		GFX_flip(target);
+	}
+	SDL_FreeSurface(snap);
 }
 
 static uint32_t statusTagColor(BrickedStatusTag tag) {

@@ -197,12 +197,13 @@ void BrickedUI_onOptionsOpen(void);
 int  BrickedUI_isOptionsAnimating(void);
 int  BrickedUI_isAnimating(void);
 
-// Blocking 60Hz tactile transition sequences (launch / switch-off / shrink / resume)
+// Blocking 60Hz vsync-locked tactile transition sequences (launch / quit / shrink / resume / fade-in)
 void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
                               int cart_mode, int slot_num);
 void BrickedUI_playPowerOffCollapse(SDL_Surface* target, SDL_Surface* game_frame);
 void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
                               BrickedViewMode view_mode, int expanding);
+void BrickedUI_playFadeInHome(SDL_Surface* target);
 
 // Renders the exact 240x160 Hammer Metal UI (List or Shelf + L/R Header Tabs
 // + Save States 2x4 Grid or 5-tab Settings Hub + HUD + Micro-Toast) at exact 4x AGB-001 LCD + GBA Bezel.

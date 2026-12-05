@@ -738,7 +738,7 @@ static void drawDebugHud(const void* data, unsigned width, unsigned height, size
 static int video_fade_counter = 0;
 
 void Video_resetFade(int skip_fade) {
-	video_fade_counter = skip_fade ? 9 : 0;
+	video_fade_counter = skip_fade ? 5 : 0;
 }
 
 static void video_refresh_callback_main(const void *data, unsigned width, unsigned height, size_t pitch) {
@@ -781,8 +781,8 @@ static void video_refresh_callback_main(const void *data, unsigned width, unsign
 	// debug
 	drawDebugHud(data, width, height, pitch, fmt);
 	
-	const int max_frames = 8; 
-	if(video_fade_counter<9) {
+	const int max_frames = 4; 
+	if(video_fade_counter<5) {
 		applyFadeIn((uint32_t **) &data, pitch, width, height, &video_fade_counter, max_frames);
 	}
 
