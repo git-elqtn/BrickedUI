@@ -534,6 +534,8 @@ static int restore_selected = 0;
 static int restore_start = 0;
 static int restore_end = 0;
 static int startgame = 0;
+static int dirty = 1;
+static SDL_Surface* screen = NULL;
 ///////////////////////////////////////
 
 #define MAX_RECENTS 24 // a multiple of all menu rows
@@ -1920,7 +1922,7 @@ static void Menu_quit(void) {
 
 ///////////////////////////////////////
 
-static int dirty = 1;
+// dirty declared above openRom()
 static int previous_row = 0;
 static int previous_depth = 0;
 
@@ -2009,7 +2011,7 @@ static SDL_atomic_t workerThreadsShutdown; // Flag to signal threads to exit (at
 
 static SDL_Surface* folderbgbmp = NULL;
 static SDL_Surface* thumbbmp = NULL;
-static SDL_Surface* screen = NULL; // Must be assigned externally
+// screen declared above openRom()
 static SDL_Surface* globalpill = NULL;
 static SDL_Surface* globalText = NULL;
 
