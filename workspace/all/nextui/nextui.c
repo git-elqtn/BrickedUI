@@ -2746,53 +2746,71 @@ static void brickedIdxFree(BrickedIdx* idx) {
 	idx->cap = 0;
 }
 
-static int brickedIdxLoad(BrickedIdx* idx, const char* enc_sys, int use_curl) {
+static void brickedMakeGhRepo(const char* sys_name, char* out, size_t out_sz) {
+	size_t j = 0;
+	for (size_t i = 0; sys_name[i] && j + 1 < out_sz; i++) {
+		out[j++] = (sys_name[i] == ' ') ? '_' : sys_name[i];
+	}
+	out[j] = '\0';
+}
+
+static int brickedIdxLoad(BrickedIdx* idx, const char* sys_name, int use_curl) {
 	brickedIdxFree(idx);
-	const char* idx_file = "/tmp/bricked_idx.html";
-	char url[512];
-	snprintf(url, sizeof(url), "https://thumbnails.libretro.com/%s/Named_Boxarts/", enc_sys);
-	if (!brickedHttpDownload(url, idx_file, 25, use_curl)) return 0;
+	const char* idx_file = "/tmp/bricked_idx.json";
+	char gh_repo[128], url[512];
+	brickedMakeGhRepo(sys_name, gh_repo, sizeof(gh_repo));
+	snprintf(url, sizeof(url), "https://data.jsdelivr.com/v1/packages/gh/libretro-thumbnails/%s@master?structure=flat", gh_repo);
+	if (!brickedHttpDownload(url, idx_file, 30, use_curl)) return 0;
 
 	FILE* f = fopen(idx_file, "rb");
 	if (!f) return 0;
-	char line[2048];
-	while (fgets(line, sizeof(line), f)) {
-		char* p = line;
-		while ((p = strstr(p, "href=\"")) != NULL) {
-			p += 6;
-			char* end = strchr(p, '"');
-			if (!end) break;
-			size_t len = (size_t)(end - p);
-			if (len > 4 && len < 480 && strncasecmp(end - 4, ".png", 4) == 0 && p[0] != '/' && strstr(p, "://") == NULL) {
-				char href[512], dec[512], norm[256], comp[256];
-				memcpy(href, p, len);
-				href[len] = '\0';
-				brickedUrlDecode(href, dec, sizeof(dec));
-				// Strip .png before normalizing
-				size_t dlen = strlen(dec);
-				if (dlen > 4 && strcasecmp(dec + dlen - 4, ".png") == 0) dec[dlen - 4] = '\0';
-				brickedNormalizeTitle(dec, norm, sizeof(norm), comp, sizeof(comp));
-				if (norm[0]) {
-					if (idx->count >= idx->cap) {
-						int ncap = idx->cap ? idx->cap * 2 : 512;
-						BrickedIdxEntry* ne = realloc(idx->entries, sizeof(BrickedIdxEntry) * (size_t)ncap);
-						if (!ne) break;
-						idx->entries = ne;
-						idx->cap = ncap;
-					}
-					BrickedIdxEntry* e = &idx->entries[idx->count++];
-					e->href = strdup(href);
-					e->norm = strdup(norm);
-					e->compact = strdup(comp);
-					e->is_japan = (strstr(dec, "(Japan)") != NULL);
-					e->reg_score = brickedRegionScore(dec, 0);
-				}
-			}
-			p = end + 1;
-		}
-	}
+	fseek(f, 0, SEEK_END);
+	long fsz = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	if (fsz <= 0 || fsz > 16 * 1024 * 1024) { fclose(f); unlink(idx_file); return 0; }
+	char* buf = malloc((size_t)fsz + 1);
+	if (!buf) { fclose(f); unlink(idx_file); return 0; }
+	size_t nread = fread(buf, 1, (size_t)fsz, f);
+	buf[nread] = '\0';
 	fclose(f);
 	unlink(idx_file);
+
+	const char* needle = "Named_Boxarts/";
+	size_t nlen = strlen(needle);
+	char* p = buf;
+	while ((p = strstr(p, needle)) != NULL) {
+		p += nlen;
+		char fname[512];
+		size_t fl = 0;
+		while (*p && *p != '"' && fl + 1 < sizeof(fname)) {
+			if (*p == '\\' && p[1]) { p++; fname[fl++] = *p++; }
+			else { fname[fl++] = *p++; }
+		}
+		fname[fl] = '\0';
+		if (fl > 4 && strncasecmp(fname + fl - 4, ".png", 4) == 0 && strchr(fname, '/') == NULL) {
+			char base[512], href[640], norm[256], comp[256];
+			memcpy(base, fname, fl - 4);
+			base[fl - 4] = '\0';
+			brickedUrlEncode(fname, href, sizeof(href));
+			brickedNormalizeTitle(base, norm, sizeof(norm), comp, sizeof(comp));
+			if (norm[0]) {
+				if (idx->count >= idx->cap) {
+					int ncap = idx->cap ? idx->cap * 2 : 512;
+					BrickedIdxEntry* ne = realloc(idx->entries, sizeof(BrickedIdxEntry) * (size_t)ncap);
+					if (!ne) break;
+					idx->entries = ne;
+					idx->cap = ncap;
+				}
+				BrickedIdxEntry* e = &idx->entries[idx->count++];
+				e->href = strdup(href);
+				e->norm = strdup(norm);
+				e->compact = strdup(comp);
+				e->is_japan = (strstr(base, "(Japan)") != NULL);
+				e->reg_score = brickedRegionScore(base, 0);
+			}
+		}
+	}
+	free(buf);
 	return idx->count > 0;
 }
 
@@ -2896,16 +2914,17 @@ static int brickedScraperWorker(void* userdata) {
 			continue;
 		}
 
-		char enc_sys[192], enc_game[512];
+		char enc_sys[192], enc_game[512], gh_repo[128];
 		brickedUrlEncode(it->sys_name, enc_sys, sizeof(enc_sys));
 		brickedUrlEncode(it->stem, enc_game, sizeof(enc_game));
+		brickedMakeGhRepo(it->sys_name, gh_repo, sizeof(gh_repo));
 
 		if (strcmp(loaded_sys, it->sys_name) != 0) {
 			SDL_LockMutex(ctx->mtx);
 			snprintf(ctx->current, sizeof(ctx->current), "Loading box-art index...");
 			snprintf(ctx->status, sizeof(ctx->status), "Indexing %s", it->sys_name);
 			SDL_UnlockMutex(ctx->mtx);
-			brickedIdxLoad(&idx, enc_sys, use_curl);
+			brickedIdxLoad(&idx, it->sys_name, use_curl);
 			snprintf(loaded_sys, sizeof(loaded_sys), "%s", it->sys_name);
 			if (ctx->cancel) break;
 		}
@@ -2920,7 +2939,7 @@ static int brickedScraperWorker(void* userdata) {
 		const char* matched_href = brickedIdxFindBest(&idx, it->stem, enc_game);
 		if (matched_href && !ctx->cancel) {
 			char url[1024];
-			snprintf(url, sizeof(url), "https://thumbnails.libretro.com/%s/Named_Boxarts/%s", enc_sys, matched_href);
+			snprintf(url, sizeof(url), "https://cdn.jsdelivr.net/gh/libretro-thumbnails/%s@master/Named_Boxarts/%s", gh_repo, matched_href);
 			if (brickedHttpDownload(url, tmp_png, 15, use_curl) && !ctx->cancel && brickedIsValidPng(tmp_png)) {
 				if (rename(tmp_png, out_png) == 0) ok = 1;
 			} else {
@@ -2943,7 +2962,7 @@ static int brickedScraperWorker(void* userdata) {
 					snprintf(cand, sizeof(cand), "%s%s", clean, regions[a - 1]);
 				}
 				brickedUrlEncode(cand, enc_cand, sizeof(enc_cand));
-				snprintf(url, sizeof(url), "https://thumbnails.libretro.com/%s/%s/%s.png", enc_sys, folder, enc_cand);
+				snprintf(url, sizeof(url), "https://cdn.jsdelivr.net/gh/libretro-thumbnails/%s@master/%s/%s.png", gh_repo, folder, enc_cand);
 				if (brickedHttpDownload(url, tmp_png, 12, use_curl) && !ctx->cancel && brickedIsValidPng(tmp_png)) {
 					if (rename(tmp_png, out_png) == 0) ok = 1;
 				} else {
@@ -2966,7 +2985,7 @@ static int brickedScraperWorker(void* userdata) {
 	}
 
 	brickedIdxFree(&idx);
-	unlink("/tmp/bricked_idx.html");
+	unlink("/tmp/bricked_idx.json");
 
 	SDL_LockMutex(ctx->mtx);
 	if (ctx->cancel) snprintf(ctx->status, sizeof(ctx->status), "Canceled (%d kept)", ctx->scraped);
