@@ -1,10 +1,10 @@
 /*
- * BrickedUI — Vivid / Saturated Modern IPS Shader (Moire-Free Box-Integral Grid)
- * Punchy saturation & contrast with shimmerless sharp pixels and ultra-subtle IPS micro-grid.
+ * BrickedUI — Vivid / Saturated Modern IPS Shader (Physical-Pixel-Locked 4x4 Grid)
+ * Punchy saturation & contrast with shimmerless sharp pixels and clean uniform IPS grid.
  */
 
-#pragma parameter VIVID_GRID_RATIO "IPS Gridline Thickness" 0.16 0.00 0.40 0.01
-#pragma parameter VIVID_GRID_OPACITY "IPS Gridline Opacity" 0.20 0.00 0.60 0.02
+#pragma parameter VIVID_GRID_OPACITY "IPS Gridline Opacity" 0.30 0.00 0.70 0.02
+#pragma parameter VIVID_GRID_BEVEL "IPS Gridline Thickness" 0.16 0.00 0.60 0.02
 
 #if defined(VERTEX)
 
@@ -61,32 +61,31 @@ uniform sampler2D Texture;
 uniform COMPAT_PRECISION vec2 TextureSize;
 
 #ifdef PARAMETER_UNIFORM
-uniform COMPAT_PRECISION float VIVID_GRID_RATIO;
 uniform COMPAT_PRECISION float VIVID_GRID_OPACITY;
+uniform COMPAT_PRECISION float VIVID_GRID_BEVEL;
 #else
-#define VIVID_GRID_RATIO 0.16
-#define VIVID_GRID_OPACITY 0.20
+#define VIVID_GRID_OPACITY 0.30
+#define VIVID_GRID_BEVEL 0.16
 #endif
 
 COMPAT_VARYING vec2 pixel;
 COMPAT_VARYING vec2 invscale;
 
-vec2 gapIntegral(vec2 x, float g) {
-    return floor(x) * g + max(vec2(0.0), fract(x) - (1.0 - g));
-}
-
 void main() {
     vec2 p0 = (pixel - 0.5) * invscale;
     vec2 p1 = (pixel + 0.5) * invscale;
-
     vec2 t0 = floor(p0);
     vec2 t1 = floor(p1);
     vec2 frac_cross = clamp((p1 - t1) / max(invscale, vec2(0.0001)), 0.0, 1.0);
     vec2 blend_w = mix(vec2(0.0), frac_cross, step(t0 + 0.5, t1));
     vec3 curr = COMPAT_TEXTURE(Texture, (t0 + 0.5 + blend_w) / TextureSize).rgb;
 
-    vec2 gap_cov = clamp((gapIntegral(p1, VIVID_GRID_RATIO) - gapIntegral(p0, VIVID_GRID_RATIO)) / max(invscale, vec2(0.0001)), 0.0, 1.0);
-    vec2 axis_light = 1.0 - VIVID_GRID_OPACITY * gap_cov;
+    // Physical-pixel-locked 4x4 IPS grid (100% uniform on Full Width & Native 4x)
+    vec2 cell = mod(floor(gl_FragCoord.xy), 4.0);
+    vec2 is_core = step(cell, vec2(0.5));
+    vec2 is_bevel = step(vec2(2.5), cell);
+    vec2 axis_dark = clamp(is_core * VIVID_GRID_OPACITY + is_bevel * (VIVID_GRID_OPACITY * VIVID_GRID_BEVEL), 0.0, 0.85);
+    vec2 axis_light = 1.0 - axis_dark;
     float grid_factor = axis_light.x * axis_light.y;
 
     // Punchy modern IPS saturation (+28%) & crisp contrast

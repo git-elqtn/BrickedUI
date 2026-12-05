@@ -1,10 +1,10 @@
 /*
- * BrickedUI — Backlit GBA SP (AGS-101) LCD Shader (Moire-Free Box-Integral Grid)
- * Brighter, crisp backlit TFT with cleaner whites and uniform pixel matrix at any scale.
+ * BrickedUI — Backlit GBA SP (AGS-101) LCD Shader (Physical-Pixel-Locked 4x4 Grid)
+ * Brighter, punchy backlit TFT with 100% uniform, crisp thicker gridlines at any scale.
  */
 
-#pragma parameter SP_GRID_RATIO "LCD Gridline Thickness" 0.20 0.00 0.45 0.01
-#pragma parameter SP_GRID_OPACITY "LCD Gridline Opacity" 0.42 0.00 1.00 0.02
+#pragma parameter SP_GRID_OPACITY "LCD Gridline Opacity" 0.48 0.00 1.00 0.02
+#pragma parameter SP_GRID_BEVEL "LCD Gridline Thickness" 0.24 0.00 0.70 0.02
 
 #if defined(VERTEX)
 
@@ -61,32 +61,31 @@ uniform sampler2D Texture;
 uniform COMPAT_PRECISION vec2 TextureSize;
 
 #ifdef PARAMETER_UNIFORM
-uniform COMPAT_PRECISION float SP_GRID_RATIO;
 uniform COMPAT_PRECISION float SP_GRID_OPACITY;
+uniform COMPAT_PRECISION float SP_GRID_BEVEL;
 #else
-#define SP_GRID_RATIO 0.20
-#define SP_GRID_OPACITY 0.42
+#define SP_GRID_OPACITY 0.48
+#define SP_GRID_BEVEL 0.24
 #endif
 
 COMPAT_VARYING vec2 pixel;
 COMPAT_VARYING vec2 invscale;
 
-vec2 gapIntegral(vec2 x, float g) {
-    return floor(x) * g + max(vec2(0.0), fract(x) - (1.0 - g));
-}
-
 void main() {
     vec2 p0 = (pixel - 0.5) * invscale;
     vec2 p1 = (pixel + 0.5) * invscale;
-
     vec2 t0 = floor(p0);
     vec2 t1 = floor(p1);
     vec2 frac_cross = clamp((p1 - t1) / max(invscale, vec2(0.0001)), 0.0, 1.0);
     vec2 blend_w = mix(vec2(0.0), frac_cross, step(t0 + 0.5, t1));
     vec3 curr = COMPAT_TEXTURE(Texture, (t0 + 0.5 + blend_w) / TextureSize).rgb;
 
-    vec2 gap_cov = clamp((gapIntegral(p1, SP_GRID_RATIO) - gapIntegral(p0, SP_GRID_RATIO)) / max(invscale, vec2(0.0001)), 0.0, 1.0);
-    vec2 axis_light = 1.0 - SP_GRID_OPACITY * gap_cov;
+    // Physical-pixel-locked 4x4 LCD grid (100% uniform on Full Width & Native 4x)
+    vec2 cell = mod(floor(gl_FragCoord.xy), 4.0);
+    vec2 is_core = step(cell, vec2(0.5));
+    vec2 is_bevel = step(vec2(2.5), cell);
+    vec2 axis_dark = clamp(is_core * SP_GRID_OPACITY + is_bevel * (SP_GRID_OPACITY * SP_GRID_BEVEL), 0.0, 0.90);
+    vec2 axis_light = 1.0 - axis_dark;
     float grid_factor = axis_light.x * axis_light.y;
 
     // Bright backlit AGS-101 response (punchier & brighter than AGB-001)
@@ -99,7 +98,7 @@ void main() {
     lin = clamp(sp101_mat * lin, 0.0, 1.0);
 
     vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
-    srgb = clamp(srgb * 1.14, 0.0, 1.0);
+    srgb = clamp(srgb * 1.16, 0.0, 1.0);
     FragColor = vec4(srgb * grid_factor, 1.0);
 }
 #endif

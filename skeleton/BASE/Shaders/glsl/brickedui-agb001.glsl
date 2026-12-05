@@ -1,12 +1,13 @@
 /*
- * BrickedUI — Authentic GBA LCD Shader (AGB-001 Color + Moire-Free Box-Integral Grid)
- * Exact 1D box-integrated LCD grid + sharp-bilinear sampling:
- * razor-sharp and 100% uniform on Full-Width (1024x682), Native 4x (960x640), and Fullscreen.
+ * BrickedUI — Authentic GBA LCD Shader (AGB-001 Color + Physical-Pixel-Locked 4x4 Grid)
+ * Locks the LCD matrix to exact 1:1 physical screen pixels (like Soft LCD's grid-4),
+ * with a thicker crisp core + bevel shoulder so every line is 100% equal and sharp
+ * on both Full Width (1024x682) and Native 4x (960x640).
  */
 
 #pragma parameter AGB_GAMMA "GBA Native Gamma" 2.40 1.80 3.00 0.05
-#pragma parameter AGB_GRID_RATIO "LCD Gridline Thickness" 0.22 0.00 0.45 0.01
-#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.58 0.00 1.00 0.02
+#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.64 0.00 1.00 0.02
+#pragma parameter AGB_GRID_BEVEL "LCD Gridline Thickness" 0.30 0.00 0.70 0.02
 #pragma parameter AGB_COLOR "GBA Color Correction" 0.85 0.00 1.00 0.05
 
 #if defined(VERTEX)
@@ -65,38 +66,36 @@ uniform COMPAT_PRECISION vec2 TextureSize;
 
 #ifdef PARAMETER_UNIFORM
 uniform COMPAT_PRECISION float AGB_GAMMA;
-uniform COMPAT_PRECISION float AGB_GRID_RATIO;
 uniform COMPAT_PRECISION float AGB_GRID_OPACITY;
+uniform COMPAT_PRECISION float AGB_GRID_BEVEL;
 uniform COMPAT_PRECISION float AGB_COLOR;
 #else
 #define AGB_GAMMA 2.40
-#define AGB_GRID_RATIO 0.22
-#define AGB_GRID_OPACITY 0.58
+#define AGB_GRID_OPACITY 0.64
+#define AGB_GRID_BEVEL 0.30
 #define AGB_COLOR 0.85
 #endif
 
 COMPAT_VARYING vec2 pixel;
 COMPAT_VARYING vec2 invscale;
 
-vec2 gapIntegral(vec2 x, float g) {
-    return floor(x) * g + max(vec2(0.0), fract(x) - (1.0 - g));
-}
-
 void main() {
-    // Exact physical pixel footprint [p0, p1] in source-texel coordinates
+    // Shimmer-free sharp-bilinear texel sampling (crisp sprites at Full Width & Native 4x)
     vec2 p0 = (pixel - 0.5) * invscale;
     vec2 p1 = (pixel + 0.5) * invscale;
-
-    // Shimmer-free sharp-bilinear texel sampling (exact area weight across boundary)
     vec2 t0 = floor(p0);
     vec2 t1 = floor(p1);
     vec2 frac_cross = clamp((p1 - t1) / max(invscale, vec2(0.0001)), 0.0, 1.0);
     vec2 blend_w = mix(vec2(0.0), frac_cross, step(t0 + 0.5, t1));
     vec3 curr = COMPAT_TEXTURE(Texture, (t0 + 0.5 + blend_w) / TextureSize).rgb;
 
-    // Exact box-integral LCD grid coverage (zero moire at any non-integer scale)
-    vec2 gap_cov = clamp((gapIntegral(p1, AGB_GRID_RATIO) - gapIntegral(p0, AGB_GRID_RATIO)) / max(invscale, vec2(0.0001)), 0.0, 1.0);
-    vec2 axis_light = 1.0 - AGB_GRID_OPACITY * gap_cov;
+    // Physical-pixel-locked 4x4 LCD grid (100% equal thickness, zero blur/moire at any scale)
+    // cell==0 is the crisp dark core; cell==3 adds a subtle shoulder for slightly thicker lines
+    vec2 cell = mod(floor(gl_FragCoord.xy), 4.0);
+    vec2 is_core = step(cell, vec2(0.5));
+    vec2 is_bevel = step(vec2(2.5), cell);
+    vec2 axis_dark = clamp(is_core * AGB_GRID_OPACITY + is_bevel * (AGB_GRID_OPACITY * AGB_GRID_BEVEL), 0.0, 0.92);
+    vec2 axis_light = 1.0 - axis_dark;
     float grid_factor = axis_light.x * axis_light.y;
 
     // Authentic warm AGB-001 color response
@@ -110,7 +109,7 @@ void main() {
     lin = mix(lin, gba_lin, AGB_COLOR);
 
     vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
-    srgb = clamp(srgb * 1.12, 0.0, 1.0);
+    srgb = clamp(srgb * 1.15, 0.0, 1.0);
     FragColor = vec4(srgb * grid_factor, 1.0);
 }
 #endif
