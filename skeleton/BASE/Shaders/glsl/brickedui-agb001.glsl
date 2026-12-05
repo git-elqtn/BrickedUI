@@ -1,11 +1,12 @@
 /*
- * BrickedUI — Authentic GBA LCD Shader (AGB-001 Color + Fine Area-Integrated Grid)
- * Adapts seamlessly to both Full-Width (1024x682) and Native 4x (960x640) via OutputSize.
+ * BrickedUI — Authentic GBA LCD Shader (AGB-001 Color + Moire-Free Box-Integral Grid)
+ * Exact 1D box-integrated LCD grid + sharp-bilinear sampling:
+ * razor-sharp and 100% uniform on Full-Width (1024x682), Native 4x (960x640), and Fullscreen.
  */
 
 #pragma parameter AGB_GAMMA "GBA Native Gamma" 2.40 1.80 3.00 0.05
 #pragma parameter AGB_GRID_RATIO "LCD Gridline Thickness" 0.22 0.00 0.45 0.01
-#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.62 0.00 1.00 0.02
+#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.58 0.00 1.00 0.02
 #pragma parameter AGB_COLOR "GBA Color Correction" 0.85 0.00 1.00 0.05
 
 #if defined(VERTEX)
@@ -70,41 +71,33 @@ uniform COMPAT_PRECISION float AGB_COLOR;
 #else
 #define AGB_GAMMA 2.40
 #define AGB_GRID_RATIO 0.22
-#define AGB_GRID_OPACITY 0.62
+#define AGB_GRID_OPACITY 0.58
 #define AGB_COLOR 0.85
 #endif
 
 COMPAT_VARYING vec2 pixel;
 COMPAT_VARYING vec2 invscale;
 
+vec2 gapIntegral(vec2 x, float g) {
+    return floor(x) * g + max(vec2(0.0), fract(x) - (1.0 - g));
+}
+
 void main() {
-    vec2 pixel_tl = invscale * floor(pixel);
-    vec2 pixel_br = invscale * ceil(pixel);
-    vec2 texel_tl = floor(pixel_tl);
-    vec2 texel_br = floor(pixel_br);
+    // Exact physical pixel footprint [p0, p1] in source-texel coordinates
+    vec2 p0 = (pixel - 0.5) * invscale;
+    vec2 p1 = (pixel + 0.5) * invscale;
 
-    vec2 grid_ratio = vec2(1.0 - AGB_GRID_RATIO);
-    vec2 grid_alpha = vec2(1.0 - AGB_GRID_OPACITY);
+    // Shimmer-free sharp-bilinear texel sampling (exact area weight across boundary)
+    vec2 t0 = floor(p0);
+    vec2 t1 = floor(p1);
+    vec2 frac_cross = clamp((p1 - t1) / max(invscale, vec2(0.0001)), 0.0, 1.0);
+    vec2 blend_w = mix(vec2(0.0), frac_cross, step(t0 + 0.5, t1));
+    vec3 curr = COMPAT_TEXTURE(Texture, (t0 + 0.5 + blend_w) / TextureSize).rgb;
 
-    vec2 area_tl = mix(
-        grid_ratio - fract(pixel_tl) + grid_alpha * (1.0 - grid_ratio),
-        grid_alpha * (1.0 - grid_ratio),
-        step(grid_ratio, fract(pixel_tl)));
-    vec2 area_br = mix(
-        fract(pixel_br),
-        grid_ratio + grid_alpha * (fract(pixel_br) - grid_ratio),
-        step(grid_ratio, fract(pixel_br)));
-    vec2 interp_ratio = area_br / max(area_tl + area_br, vec2(0.0001));
-    interp_ratio = mix(interp_ratio, vec2(1.0, 1.0), step(texel_br, texel_tl));
-
-    vec2 scanline_factor = (fract(pixel_br) + clamp(grid_ratio - fract(pixel_tl), 0.0, 1.0)) / invscale;
-    scanline_factor = mix(scanline_factor, grid_ratio / invscale, step(grid_ratio, fract(pixel_br)));
-    scanline_factor = mix(scanline_factor, clamp((grid_ratio - fract(pixel_tl)) / invscale, 0.0, 1.0), step(texel_br, texel_tl));
-    scanline_factor = grid_alpha + (1.0 - grid_alpha) * scanline_factor;
-    float grid_factor = scanline_factor.x * scanline_factor.y;
-
-    vec2 mod_texel = texel_br - vec2(0.5, 0.5) + interp_ratio;
-    vec3 curr = COMPAT_TEXTURE(Texture, mod_texel / TextureSize).rgb;
+    // Exact box-integral LCD grid coverage (zero moire at any non-integer scale)
+    vec2 gap_cov = clamp((gapIntegral(p1, AGB_GRID_RATIO) - gapIntegral(p0, AGB_GRID_RATIO)) / max(invscale, vec2(0.0001)), 0.0, 1.0);
+    vec2 axis_light = 1.0 - AGB_GRID_OPACITY * gap_cov;
+    float grid_factor = axis_light.x * axis_light.y;
 
     // Authentic warm AGB-001 color response
     vec3 lin = pow(max(curr, vec3(0.0)), vec3(AGB_GAMMA));

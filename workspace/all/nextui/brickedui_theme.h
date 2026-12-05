@@ -4,12 +4,12 @@
 #include <stdint.h>
 #include "sdl.h"
 
-// BrickedUI v7.5 Hammer Metal 240x160 Pixel-Art Frontend
+// BrickedUI v8.0 Hammer Metal 240x160 Pixel-Art Frontend
 // Full replacement of stock NextUI menus & HUDs:
-// - Locked 60fps spring animations (List + Shelf)
+// - Locked 60fps spring animations (List + Shelf + Card Switcher)
 // - 4x integer AGB-001 reflective LCD pixel-grid blit + GBA Bezel
-// - Native 240x160 Hammer Metal Volume/Brightness HUD
-// - Native 240x160 Settings Hub (Display + Brightness/Vol | Scrape | Wi-Fi Scan+Keyboard | BT Scan+Pair)
+// - Native 240x160 Hammer Metal Volume/Brightness HUD + A-Z Jump Badge + Micro-Haptics
+// - Native 240x160 Settings Hub (Display + Per-Zone Dynamic LEDs | System | Wi-Fi + Keyboard | BT | Tools + Search/Random/OTA)
 // - Native 240x160 In-Game Pause Menu AND In-Game Options Submenu renderer
 
 typedef enum {
@@ -90,7 +90,7 @@ typedef struct {
 	// Bluetooth
 	int bt_on;
 	int bt_connected;
-	// Tools list (Tab 4: Scan & Scrape + all /Tools/<PLATFORM>/*.pak)
+	// Tools list (Tab 4: Search, Surprise Me, Scan & Scrape, OTA Update, + /Tools/<PLATFORM>/*.pak)
 	char tool_names[BRICKED_SCAN_MAX][48];
 	char tool_paths[BRICKED_SCAN_MAX][256];
 	int  tool_count;
@@ -101,8 +101,8 @@ typedef struct {
 	int  scan_count;
 	int  scan_sel;
 	char status_msg[48];
-	// Inline 240x160 On-Screen Pixel Keyboard (Wi-Fi password & RA login)
-	int  kb_mode; // 0=wifi pass, 1=ra username, 2=ra password
+	// Inline 240x160 On-Screen Pixel Keyboard (Wi-Fi pass, RA login, Library Search)
+	int  kb_mode; // 0=wifi pass, 1=ra username, 2=ra password, 3=library search
 	char kb_target_ssid[64];
 	int  kb_target_sec;
 	char kb_buf[64];
@@ -117,9 +117,11 @@ void BrickedUI_quit(void);
 void BrickedUI_audioQuit(void);
 void BrickedUI_invalidateBezel(void);
 
-// Hammer Metal 240x160 Volume / Brightness HUD & Hotkey Micro-Toast
+// Hammer Metal 240x160 Volume / Brightness HUD, Hotkey Micro-Toast, A-Z Jump Badge & Micro-Haptics
 void BrickedUI_setHud(int show_setting, int brightness, int volume);
 void BrickedUI_showToast(const char* msg, uint32_t accent_hex);
+void BrickedUI_showAlphaBadge(char letter);
+void BrickedUI_haptic(int strength, int duration_ms);
 void BrickedUI_clearSlotCache(void);
 
 // Pre-baked synthesized UI SFX (zero per-press math/allocs)
@@ -145,6 +147,7 @@ const char* BrickedUI_getBezelStyleName(int style);
 const char* BrickedUI_getBezelFilename(int style, int is_native);
 
 // Persistent TrimUI Brick Ambient RGB Lights (Global + Per-Zone: 0=Bar, 1=Triggers, 2=FN Keys)
+// Modes: 0=Off, 1=Theme, 2=Breath, 3=Rainbow, 4=Warm, 5=Game (Dynamic per-game color)
 typedef enum {
 	BRICKED_LED_ZONE_BAR = 0,
 	BRICKED_LED_ZONE_LR  = 1,
@@ -179,12 +182,19 @@ const char* BrickedUI_statusTagLabel(BrickedStatusTag tag);
 int  BrickedUI_getStatusCount(BrickedStatusTag tag);
 const char* BrickedUI_getStatusPathByTag(BrickedStatusTag tag, int idx);
 
-// Persistent per-game Playtime tracker (bricked_playtime.txt)
+// Persistent per-game Playtime tracker (bricked_playtime.txt) & Library Stats
 uint32_t BrickedUI_getPlaytime(const char* rom_path);
 void     BrickedUI_addPlaytime(const char* rom_path, uint32_t secs);
 void     BrickedUI_formatPlaytime(uint32_t secs, char* buf, size_t sz);
+void     BrickedUI_getLibraryStats(uint32_t* total_secs, char* top_title, size_t top_sz, uint32_t* top_secs);
 
-// TrimUI Brick Hammer hardware RGB LED sync (throttled on change)
+// Persistent per-game GBA Core Override (0=Default, 1=mGBA, 2=gpSP)
+int         BrickedUI_getCoreOverride(const char* rom_path);
+int         BrickedUI_cycleCoreOverride(const char* rom_path);
+const char* BrickedUI_coreOverrideLabel(int ov);
+
+// TrimUI Brick Hammer hardware RGB LED sync (throttled on change, supports Dynamic Per-Game color)
+uint32_t BrickedUI_getGameAccentColor(const char* title);
 void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct);
 void BrickedUI_forceSyncLED(void);
 void BrickedUI_clearArtCache(void);
@@ -206,7 +216,7 @@ void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
 void BrickedUI_playFadeInHome(SDL_Surface* target);
 
 // Renders the exact 240x160 Hammer Metal UI (List or Shelf + L/R Header Tabs
-// + Save States 2x4 Grid or 5-tab Settings Hub + HUD + Micro-Toast) at exact 4x AGB-001 LCD + GBA Bezel.
+// + Save States 2x4 Grid or 5-tab Settings Hub + HUD + Micro-Toast + A-Z Badge) at exact 4x AGB-001 LCD + GBA Bezel.
 void BrickedUI_renderHome(SDL_Surface* target,
                           BrickedViewMode view_mode,
                           const char** tab_names,
@@ -233,6 +243,22 @@ void BrickedUI_renderSaveGrid(SDL_Surface* target,
                               const char* title,
                               int slot_idx,
                               int is_save_mode);
+
+// Card-Style Game Switcher (Recent Games + Live-in-RAM indicator)
+typedef struct {
+	const char* title;
+	const char* path;
+	const char* shot_path;
+	const char* art_path;
+	SDL_Surface* live_surf;
+	int is_in_ram;
+} BrickedSwitcherItem;
+
+void BrickedUI_renderSwitcher(SDL_Surface* target,
+                              const BrickedSwitcherItem* items,
+                              int count,
+                              int selected,
+                              int battery_pct);
 
 // Renders the 240x160 Hammer Metal In-Game Pause Menu
 void BrickedUI_renderPauseMenu(SDL_Surface* target,

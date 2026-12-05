@@ -524,8 +524,13 @@ static int bricked_cart_mode = 0;
 static int bricked_slots_open = 0;
 static int bricked_slot_idx = 0;
 static int bricked_resume_slot = -1;
+static int bricked_switcher_open = 0;
+static int bricked_switcher_idx = 0;
+static uint32_t bricked_select_press_ms = 0;
+static int bricked_select_hold_fired = 0;
 static BrickedSettingsState bricked_cfg = {0};
 #define BRICKED_MENU_HOLD_MS 350
+#define BRICKED_SELECT_HOLD_MS 320
 
 
 
@@ -1037,9 +1042,18 @@ static Array* getBacklogBeaten(void) {
 
 static void populateBrickedTools(BrickedSettingsState* cfg) {
 	cfg->tool_count = 0;
-	// Native Hammer Metal Scan & Scrape (built-in, with Cancel & Keep)
+	// Built-in BrickedUI Tools: Search, Surprise Me, Scan & Scrape, OTA Update
+	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Search Library");
+	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_SEARCH__");
+	cfg->tool_count++;
+	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Surprise Me!");
+	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_RANDOM__");
+	cfg->tool_count++;
 	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Scan & Scrape");
 	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_SCRAPER__");
+	cfg->tool_count++;
+	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Check for Update");
+	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_OTA__");
 	cfg->tool_count++;
 
 	char tools_dir[256];
@@ -1531,6 +1545,25 @@ static void openRom(char* path, char* last) {
 	{
 		char core_path[256];
 		if (brickedResolveLibretroCore(emu_path, core_path, sizeof(core_path))) {
+			// Per-game GBA core override (1=mGBA, 2=gpSP)
+			if (exactMatch(emu_name, "GBA") || exactMatch(emu_name, "MGBA")) {
+				int ov = BrickedUI_getCoreOverride(sd_path);
+				if (ov == 1) {
+					const char* cands[3] = {
+						SDCARD_PATH "/Emus/" PLATFORM "/MGBA.pak/mgba_libretro.so",
+						PAKS_PATH "/Emus/MGBA.pak/mgba_libretro.so",
+						SYSTEM_PATH "/cores/mgba_libretro.so"
+					};
+					for (int k = 0; k < 3; k++) { if (exists((char*)cands[k])) { snprintf(core_path, sizeof(core_path), "%s", cands[k]); break; } }
+				} else if (ov == 2) {
+					const char* cands[3] = {
+						PAKS_PATH "/Emus/GBA.pak/gpsp_libretro.so",
+						SDCARD_PATH "/Emus/" PLATFORM "/GBA.pak/gpsp_libretro.so",
+						SYSTEM_PATH "/cores/gpsp_libretro.so"
+					};
+					for (int k = 0; k < 3; k++) { if (exists((char*)cands[k])) { snprintf(core_path, sizeof(core_path), "%s", cands[k]); break; } }
+				}
+			}
 			char sd_esc[256];
 			snprintf(sd_esc, sizeof(sd_esc), "%s", sd_path);
 			char act[272];
@@ -3230,6 +3263,217 @@ static void runBrickedScraper(void) {
 }
 
 
+static int brickedStrCaseContains(const char* haystack, const char* needle) {
+	if (!haystack || !needle || !needle[0]) return 0;
+	size_t nlen = strlen(needle);
+	for (const char* p = haystack; *p; p++) {
+		size_t k = 0;
+		while (k < nlen && p[k] && tolower((unsigned char)p[k]) == tolower((unsigned char)needle[k])) k++;
+		if (k == nlen) return 1;
+	}
+	return 0;
+}
+
+static void runBrickedOtaCheck(void) {
+	if (!WIFI_connected()) {
+		BrickedUI_showToast("Connect Wi-Fi first!", 0xCC2830);
+		BrickedUI_playSFX(BRICKED_SFX_BACK);
+		return;
+	}
+	// Optional local OTA script override
+	const char* custom_sh = SHARED_USERDATA_PATH "/.minui/bricked_ota.sh";
+	if (exists((char*)custom_sh)) {
+		char cmd[320];
+		snprintf(cmd, sizeof(cmd), "sh '%s' >/tmp/bricked_ota.log 2>&1", custom_sh);
+		int rc = system(cmd);
+		BrickedUI_showToast(rc == 0 ? "Update staged! Reboot to apply" : "OTA check failed", rc == 0 ? 0x22A062 : 0xCC2830);
+		BrickedUI_haptic(3, 22);
+		return;
+	}
+	// Check for user-configured OTA endpoint or default GitHub Releases endpoint
+	char api_url[256] = {0};
+	const char* url_cfg = SHARED_USERDATA_PATH "/.minui/bricked_ota_url.txt";
+	if (exists((char*)url_cfg)) {
+		getFile((char*)url_cfg, api_url, sizeof(api_url));
+		trimTrailingNewlines(api_url);
+	}
+	if (!api_url[0]) {
+		snprintf(api_url, sizeof(api_url), "%s%s/%s/%s/releases/latest",
+		         "https://", "api.github.com", "repos/git-elqtn", "BrickedUI");
+	}
+	BrickedUI_showToast("Checking for updates...", 0x4A90E2);
+	BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
+	                     bricked_cached_items, bricked_cached_count, top ? top->selected : 0,
+	                     bricked_cart_mode, NULL, 0, NULL, NULL, 0, &bricked_cfg, bricked_bat_pct);
+	GFX_flip(screen);
+
+	int use_curl = (system("command -v curl >/dev/null 2>&1") == 0);
+	const char* rel_json = "/tmp/bricked_rel.json";
+	if (!brickedHttpDownload(api_url, rel_json, 12, use_curl)) {
+		BrickedUI_showToast("No releases or network error", 0xCC2830);
+		BrickedUI_playSFX(BRICKED_SFX_BACK);
+		return;
+	}
+	FILE* f = fopen(rel_json, "rb");
+	if (!f) { BrickedUI_showToast("OTA read failed", 0xCC2830); return; }
+	fseek(f, 0, SEEK_END);
+	long fsz = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	if (fsz <= 0 || fsz > 262144) { fclose(f); unlink(rel_json); BrickedUI_showToast("No release found", 0xCC2830); return; }
+	char* buf = malloc((size_t)fsz + 1);
+	if (!buf) { fclose(f); unlink(rel_json); return; }
+	size_t nr = fread(buf, 1, (size_t)fsz, f);
+	buf[nr] = '\0';
+	fclose(f);
+	unlink(rel_json);
+
+	char tag[64] = {0}, dl_url[512] = {0};
+	char* tp = strstr(buf, "\"tag_name\"");
+	if (tp) {
+		tp = strchr(tp + 10, '"');
+		if (tp) {
+			tp++;
+			size_t j = 0;
+			while (*tp && *tp != '"' && j + 1 < sizeof(tag)) tag[j++] = *tp++;
+			tag[j] = '\0';
+		}
+	}
+	char* up = buf;
+	while ((up = strstr(up, "\"browser_download_url\"")) != NULL) {
+		up = strchr(up + 22, '"');
+		if (!up) break;
+		up++;
+		char cand[512];
+		size_t j = 0;
+		while (*up && *up != '"' && j + 1 < sizeof(cand)) cand[j++] = *up++;
+		cand[j] = '\0';
+		if (strstr(cand, "MinUI.zip") || strstr(cand, "BrickedUI") || strstr(cand, ".zip")) {
+			snprintf(dl_url, sizeof(dl_url), "%s", cand);
+			if (strstr(cand, "MinUI.zip")) break;
+		}
+	}
+	free(buf);
+
+	if (!tag[0] || !dl_url[0]) {
+		BrickedUI_showToast("No OTA zip in latest release", 0xD89818);
+		return;
+	}
+	const char* tag_file = SHARED_USERDATA_PATH "/.minui/bricked_ota_tag.txt";
+	char cur_tag[64] = {0};
+	if (exists((char*)tag_file)) {
+		getFile((char*)tag_file, cur_tag, sizeof(cur_tag));
+		trimTrailingNewlines(cur_tag);
+	}
+	if (cur_tag[0] && strcmp(cur_tag, tag) == 0) {
+		char msg[64];
+		snprintf(msg, sizeof(msg), "Up to date (%s)", tag);
+		BrickedUI_showToast(msg, 0x22A062);
+		BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+		return;
+	}
+	char dl_msg[64];
+	snprintf(dl_msg, sizeof(dl_msg), "Downloading %s...", tag);
+	BrickedUI_showToast(dl_msg, 0x4A90E2);
+	BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
+	                     bricked_cached_items, bricked_cached_count, top ? top->selected : 0,
+	                     bricked_cart_mode, NULL, 0, NULL, NULL, 0, &bricked_cfg, bricked_bat_pct);
+	GFX_flip(screen);
+
+	const char* tmp_zip = SDCARD_PATH "/.bricked_ota.zip";
+	const char* dst_zip = SDCARD_PATH "/MinUI.zip";
+	if (brickedHttpDownload(dl_url, tmp_zip, 120, use_curl) && exists((char*)tmp_zip)) {
+		rename(tmp_zip, dst_zip);
+		putFile((char*)tag_file, tag);
+		char ok_msg[64];
+		snprintf(ok_msg, sizeof(ok_msg), "Staged %s! Reboot to update", tag);
+		BrickedUI_showToast(ok_msg, 0x22A062);
+		BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+		BrickedUI_haptic(5, 40);
+	} else {
+		unlink(tmp_zip);
+		BrickedUI_showToast("OTA download failed", 0xCC2830);
+		BrickedUI_playSFX(BRICKED_SFX_BACK);
+	}
+}
+
+typedef struct {
+	char title[256];
+	char path[256];
+	char shot_path[512];
+	char art_path[512];
+	SDL_Surface* live_surf;
+	int is_in_ram;
+} BrickedSwitcherBuf;
+
+static void brickedFillSwitcherPaths(const char* rom_path, char* shot_out, size_t shot_sz, char* art_out, size_t art_sz) {
+	shot_out[0] = '\0';
+	art_out[0] = '\0';
+	if (!rom_path || !rom_path[0]) return;
+	readyResumePath((char*)rom_path, ENTRY_ROM);
+	if (has_preview && exists(preview_path)) {
+		snprintf(shot_out, shot_sz, "%s", preview_path);
+	}
+	char pcopy[512];
+	snprintf(pcopy, sizeof(pcopy), "%s", rom_path);
+	char* sl = strrchr(pcopy, '/');
+	if (sl) {
+		*sl = '\0';
+		char stem[256];
+		snprintf(stem, sizeof(stem), "%s", sl + 1);
+		char* dt = strrchr(stem, '.');
+		if (dt) *dt = '\0';
+		snprintf(art_out, art_sz, "%s/.media/%s.png", pcopy, stem);
+	}
+}
+
+static int brickedBuildSwitcher(BrickedSwitcherBuf* buf, BrickedSwitcherItem* items, int max_items) {
+	int n = 0;
+	int has_ram = 0;
+	SDL_Surface* ram_surf = NULL;
+#ifdef BRICKED_EMBEDDED_MINARCH
+	has_ram = Minarch_hasPausedGame();
+	ram_surf = Minarch_getPausedScreenshot();
+#endif
+	if (bricked_suspended_rom[0] && exists(bricked_suspended_rom) && n < max_items) {
+		getDisplayName(bricked_suspended_rom, buf[n].title);
+		snprintf(buf[n].path, sizeof(buf[n].path), "%s", bricked_suspended_rom);
+		brickedFillSwitcherPaths(bricked_suspended_rom, buf[n].shot_path, sizeof(buf[n].shot_path), buf[n].art_path, sizeof(buf[n].art_path));
+		buf[n].live_surf = ram_surf ? ram_surf : bricked_suspended_surf;
+		buf[n].is_in_ram = has_ram ? 1 : 0;
+		items[n].title = buf[n].title;
+		items[n].path = buf[n].path;
+		items[n].shot_path = buf[n].shot_path;
+		items[n].art_path = buf[n].art_path;
+		items[n].live_surf = buf[n].live_surf;
+		items[n].is_in_ram = buf[n].is_in_ram;
+		n++;
+	}
+	if (recents) {
+		for (int i = 0; i < recents->count && n < max_items; i++) {
+			Recent* r = recents->items[i];
+			if (!r || !r->available) continue;
+			char full[256];
+			snprintf(full, sizeof(full), "%s%s", SDCARD_PATH, r->path);
+			if (!exists(full)) continue;
+			if (bricked_suspended_rom[0] && exactMatch(full, bricked_suspended_rom)) continue;
+			if (r->alias && r->alias[0]) snprintf(buf[n].title, sizeof(buf[n].title), "%s", r->alias);
+			else getDisplayName(full, buf[n].title);
+			snprintf(buf[n].path, sizeof(buf[n].path), "%s", full);
+			brickedFillSwitcherPaths(full, buf[n].shot_path, sizeof(buf[n].shot_path), buf[n].art_path, sizeof(buf[n].art_path));
+			buf[n].live_surf = NULL;
+			buf[n].is_in_ram = 0;
+			items[n].title = buf[n].title;
+			items[n].path = buf[n].path;
+			items[n].shot_path = buf[n].shot_path;
+			items[n].art_path = buf[n].art_path;
+			items[n].live_surf = NULL;
+			items[n].is_in_ram = 0;
+			n++;
+		}
+	}
+	return n;
+}
+
 static void brickedBeforeSleep(void) {
 #ifdef BRICKED_EMBEDDED_MINARCH
 	Minarch_savePausedStateToDisk();
@@ -3585,7 +3829,34 @@ int main (int argc, char *argv[]) {
 						}
 					}
 					else if (PAD_justPressed(BTN_START)) {
-						if (bricked_cfg.kb_mode == 1) {
+						if (bricked_cfg.kb_mode == 3) {
+							// Library Search: jump to first case-insensitive match in Games tab
+							if (bricked_tab_count > 1) {
+								bricked_active_tab = 1;
+								openDirectory(bricked_tabs[1].path, 0);
+								bricked_cache_dirty = 1;
+								total = top->entries->count;
+							}
+							int found_i = -1;
+							for (int k = 0; k < top->entries->count; k++) {
+								Entry* e = top->entries->items[k];
+								if (brickedStrCaseContains(e->name, bricked_cfg.kb_buf)) { found_i = k; break; }
+							}
+							bricked_cfg.kb_mode = 0;
+							bricked_cfg.sub_mode = 0;
+							if (found_i >= 0) {
+								top->selected = found_i;
+								top->start = found_i;
+								top->end = MIN(top->entries->count, top->start + MAIN_ROW_COUNT);
+								if (top->end - top->start < MAIN_ROW_COUNT && top->entries->count >= MAIN_ROW_COUNT) top->start = top->entries->count - MAIN_ROW_COUNT;
+								bricked_cfg.open = 0;
+								BrickedUI_onViewSwitch(top->selected);
+								BrickedUI_showToast("Found!", 0x22A062);
+								BrickedUI_haptic(3, 18);
+							} else {
+								BrickedUI_showToast("No match found", 0xCC2830);
+							}
+						} else if (bricked_cfg.kb_mode == 1) {
 							CFG_setRAUsername(bricked_cfg.kb_buf);
 							snprintf(bricked_cfg.ra_user, sizeof(bricked_cfg.ra_user), "%s", bricked_cfg.kb_buf);
 							bricked_cfg.kb_mode = 2;
@@ -3610,7 +3881,7 @@ int main (int argc, char *argv[]) {
 						dirty = 1;
 					}
 					else if (PAD_justPressed(BTN_B)) {
-						if (bricked_cfg.kb_mode == 1 || bricked_cfg.kb_mode == 2) {
+						if (bricked_cfg.kb_mode == 1 || bricked_cfg.kb_mode == 2 || bricked_cfg.kb_mode == 3) {
 							bricked_cfg.kb_mode = 0;
 							bricked_cfg.sub_mode = 0;
 						} else {
@@ -3971,10 +4242,53 @@ int main (int argc, char *argv[]) {
 						}
 						else if (bricked_cfg.tab == 4 && is_a && bricked_cfg.idx >= 0 && bricked_cfg.idx < bricked_cfg.tool_count) {
 							BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
-							bricked_cfg.open = 0;
-							if (strcmp(bricked_cfg.tool_paths[bricked_cfg.idx], "__BRICKED_SCRAPER__") == 0) {
+							const char* tp = bricked_cfg.tool_paths[bricked_cfg.idx];
+							if (strcmp(tp, "__BRICKED_SEARCH__") == 0) {
+								bricked_cfg.kb_mode = 3;
+								bricked_cfg.kb_buf[0] = '\0';
+								bricked_cfg.kb_len = 0;
+								bricked_cfg.kb_row = 1;
+								bricked_cfg.kb_col = 0;
+								bricked_cfg.kb_shift = 0;
+								bricked_cfg.sub_mode = 2;
+							} else if (strcmp(tp, "__BRICKED_RANDOM__") == 0) {
+								bricked_cfg.open = 0;
+								if (bricked_tab_count > 1) {
+									bricked_active_tab = 1;
+									openDirectory(bricked_tabs[1].path, 0);
+									bricked_cache_dirty = 1;
+								}
+								int rom_idxs[512], rc = 0;
+								for (int k = 0; k < top->entries->count && rc < 512; k++) {
+									Entry* e = top->entries->items[k];
+									if (e->type == ENTRY_ROM) rom_idxs[rc++] = k;
+								}
+								if (rc > 0) {
+									srand((unsigned int)SDL_GetTicks());
+									int pick = rom_idxs[rand() % rc];
+									top->selected = pick;
+									top->start = pick;
+									top->end = MIN(top->entries->count, top->start + MAIN_ROW_COUNT);
+									Entry* chosen = top->entries->items[pick];
+									char ap[512] = {0}, pc[512];
+									strncpy(pc, chosen->path, sizeof(pc) - 1); pc[sizeof(pc) - 1] = '\0';
+									char* sl = strrchr(pc, '/');
+									if (sl) { *sl = '\0'; char st[256]; strncpy(st, sl + 1, sizeof(st) - 1); st[sizeof(st) - 1] = '\0'; char* dt = strrchr(st, '.'); if (dt) *dt = '\0'; snprintf(ap, sizeof(ap), "%s/.media/%s.png", pc, st); }
+									BrickedShelfItem li = { chosen->name, chosen->path, ap, 0 };
+									BrickedUI_haptic(4, 24);
+									BrickedUI_playLaunchAnim(screen, &li, bricked_cart_mode, -1);
+									Entry_open(chosen);
+								} else {
+									BrickedUI_showToast("No games found", 0xCC2830);
+								}
+							} else if (strcmp(tp, "__BRICKED_SCRAPER__") == 0) {
+								bricked_cfg.open = 0;
 								runBrickedScraper();
+							} else if (strcmp(tp, "__BRICKED_OTA__") == 0) {
+								bricked_cfg.open = 0;
+								runBrickedOtaCheck();
 							} else {
+								bricked_cfg.open = 0;
 								Entry* pak = Entry_newNamed(bricked_cfg.tool_paths[bricked_cfg.idx], ENTRY_PAK, bricked_cfg.tool_names[bricked_cfg.idx]);
 								if (pak) { Entry_open(pak); Entry_free(pak); }
 							}
@@ -3984,8 +4298,61 @@ int main (int argc, char *argv[]) {
 					}
 				}
 			}
+			else if (bricked_switcher_open) {
+				BrickedSwitcherBuf sw_buf[MAX_RECENTS + 1];
+				BrickedSwitcherItem sw_items[MAX_RECENTS + 1];
+				int sw_cnt = brickedBuildSwitcher(sw_buf, sw_items, MAX_RECENTS + 1);
+				if (sw_cnt > 0 && bricked_switcher_idx >= sw_cnt) bricked_switcher_idx = sw_cnt - 1;
+				if (sw_cnt > 0 && PAD_justRepeated(BTN_LEFT)) {
+					bricked_switcher_idx = (bricked_switcher_idx + sw_cnt - 1) % sw_cnt;
+					BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV);
+					BrickedUI_haptic(1, 8);
+					dirty = 1;
+				}
+				else if (sw_cnt > 0 && PAD_justRepeated(BTN_RIGHT)) {
+					bricked_switcher_idx = (bricked_switcher_idx + 1) % sw_cnt;
+					BrickedUI_playSFX(BRICKED_SFX_FLICK_NEXT);
+					BrickedUI_haptic(1, 8);
+					dirty = 1;
+				}
+				else if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_SELECT)) {
+					bricked_switcher_open = 0;
+					BrickedUI_playSFX(BRICKED_SFX_BACK);
+					dirty = 1;
+				}
+				else if (sw_cnt > 0 && PAD_justPressed(BTN_X) && sw_items[bricked_switcher_idx].is_in_ram) {
+#ifdef BRICKED_EMBEDDED_MINARCH
+					Minarch_unloadPausedGame(1);
+#endif
+					bricked_suspended_rom[0] = '\0';
+					if (bricked_suspended_surf) { SDL_FreeSurface(bricked_suspended_surf); bricked_suspended_surf = NULL; }
+					unlink(BRICKED_SUSPENDED_PATH);
+					BrickedUI_showToast("Closed RAM Game", 0x565E6A);
+					BrickedUI_playSFX(BRICKED_SFX_QUIT);
+					BrickedUI_haptic(3, 20);
+					dirty = 1;
+				}
+				else if (sw_cnt > 0 && PAD_justPressed(BTN_A)) {
+					char rpath[256];
+					snprintf(rpath, sizeof(rpath), "%s", sw_buf[bricked_switcher_idx].path);
+					int in_ram = sw_items[bricked_switcher_idx].is_in_ram;
+					SDL_Surface* rshot = sw_items[bricked_switcher_idx].live_surf;
+					bricked_switcher_open = 0;
+					if (in_ram) {
+						BrickedUI_playShrinkAnim(screen, rshot, bricked_view_mode, 1);
+					} else {
+						BrickedShelfItem li = { sw_buf[bricked_switcher_idx].title, rpath, sw_buf[bricked_switcher_idx].art_path, 0 };
+						BrickedUI_playLaunchAnim(screen, &li, bricked_cart_mode, -1);
+					}
+					readyResumePath(rpath, ENTRY_ROM);
+					should_resume = in_ram ? 0 : can_resume;
+					startgame = 1;
+					openRom(rpath, NULL);
+					dirty = 1;
+				}
+			}
 			else if (bricked_slots_open) {
-				// 2x4 Save States Grid navigation (Left/Right = +-1, Up/Down = +-4)
+				// 2x4 Save States Grid navigation (Left/Right = +-1, Up/Down = +-4, X = Per-Game Core)
 				if (PAD_justRepeated(BTN_LEFT)) {
 					bricked_slot_idx = (bricked_slot_idx + 7) % 8;
 					BrickedUI_playSFX(BRICKED_SFX_FLICK_PREV);
@@ -4001,6 +4368,18 @@ int main (int argc, char *argv[]) {
 					BrickedUI_playSFX(BRICKED_SFX_TAB);
 					dirty = 1;
 				}
+				else if (PAD_justPressed(BTN_X) && total > 0) {
+					Entry* slot_entry = top->entries->items[top->selected];
+					if (slot_entry && slot_entry->type == ENTRY_ROM) {
+						int ov = BrickedUI_cycleCoreOverride(slot_entry->path);
+						char msg[48];
+						snprintf(msg, sizeof(msg), "Core: %s", BrickedUI_coreOverrideLabel(ov));
+						BrickedUI_showToast(msg, 0x4A90E2);
+						BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+						BrickedUI_haptic(2, 14);
+						dirty = 1;
+					}
+				}
 				else if (PAD_justPressed(BTN_B) || PAD_justPressed(BTN_Y)) {
 					bricked_slots_open = 0;
 					BrickedUI_playSFX(BRICKED_SFX_BACK);
@@ -4010,6 +4389,7 @@ int main (int argc, char *argv[]) {
 					Entry* slot_entry = top->entries->items[top->selected];
 					bricked_resume_slot = bricked_slot_idx;
 					bricked_slots_open = 0;
+					BrickedUI_haptic(3, 18);
 					if (slot_entry->type == ENTRY_ROM) {
 						char ap[512] = {0}, pc[512];
 						strncpy(pc, slot_entry->path, sizeof(pc) - 1); pc[sizeof(pc) - 1] = '\0';
@@ -4023,7 +4403,20 @@ int main (int argc, char *argv[]) {
 				}
 			}
 			else {
-				if (PAD_justPressed(BTN_START) || (!bricked_menu_hold_fired && PAD_tappedMenu(now))) {
+				if (PAD_justPressed(BTN_SELECT)) {
+					bricked_select_press_ms = now;
+					bricked_select_hold_fired = 0;
+				}
+				if (PAD_isPressed(BTN_SELECT) && !bricked_select_hold_fired && (now - bricked_select_press_ms >= BRICKED_SELECT_HOLD_MS)) {
+					// Hold SELECT opens Card-Style Game Switcher
+					bricked_select_hold_fired = 1;
+					bricked_switcher_open = 1;
+					bricked_switcher_idx = 0;
+					BrickedUI_playSFX(BRICKED_SFX_TAB);
+					BrickedUI_haptic(3, 18);
+					dirty = 1;
+				}
+				else if (PAD_justPressed(BTN_START) || (!bricked_menu_hold_fired && PAD_tappedMenu(now))) {
 					// BrickedUI: Tap MENU or START opens 240x160 5-tab Settings Hub
 					bricked_cfg.open = 1;
 					bricked_cfg.sub_mode = 0;
@@ -4052,7 +4445,7 @@ int main (int argc, char *argv[]) {
 					BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
 					dirty = 1;
 				}
-				else if (PAD_justPressed(BTN_SELECT)) {
+				else if (PAD_justReleased(BTN_SELECT) && !bricked_select_hold_fired) {
 					// BrickedUI: Tap SELECT cleanly toggles List <-> Shelf View
 					bricked_view_mode = (bricked_view_mode == BRICKED_VIEW_SHELF) ? BRICKED_VIEW_LIST : BRICKED_VIEW_SHELF;
 					BrickedUI_onViewSwitch(top->selected);
@@ -4081,7 +4474,7 @@ int main (int argc, char *argv[]) {
 					dirty = 1;
 				}
 				else if (total > 0 && top->alphas->count > 1 && PAD_justRepeated(BTN_L1) && !PWR_ignoreSettingInput(BTN_L1, show_setting)) {
-					// BrickedUI: L1 hops to previous letter in the list
+					// BrickedUI: L1 hops to previous letter in the list + big A-Z badge + haptic
 					Entry* ce = top->entries->items[selected];
 					int ai = ce->alpha - 1;
 					if (ai < 0) ai = top->alphas->count - 1;
@@ -4089,9 +4482,12 @@ int main (int argc, char *argv[]) {
 					top->start = selected;
 					top->end = MIN(total, top->start + MAIN_ROW_COUNT);
 					if (top->end - top->start < MAIN_ROW_COUNT && total >= MAIN_ROW_COUNT) top->start = total - MAIN_ROW_COUNT;
+					Entry* te = top->entries->items[selected];
+					if (te && te->name && te->name[0]) BrickedUI_showAlphaBadge(te->name[0]);
+					BrickedUI_haptic(2, 12);
 				}
 				else if (total > 0 && top->alphas->count > 1 && PAD_justRepeated(BTN_R1) && !PWR_ignoreSettingInput(BTN_R1, show_setting)) {
-					// BrickedUI: R1 hops to next letter in the list
+					// BrickedUI: R1 hops to next letter in the list + big A-Z badge + haptic
 					Entry* ce = top->entries->items[selected];
 					int ai = ce->alpha + 1;
 					if (ai >= top->alphas->count) ai = 0;
@@ -4099,6 +4495,9 @@ int main (int argc, char *argv[]) {
 					top->start = selected;
 					top->end = MIN(total, top->start + MAIN_ROW_COUNT);
 					if (top->end - top->start < MAIN_ROW_COUNT && total >= MAIN_ROW_COUNT) top->start = total - MAIN_ROW_COUNT;
+					Entry* te = top->entries->items[selected];
+					if (te && te->name && te->name[0]) BrickedUI_showAlphaBadge(te->name[0]);
+					BrickedUI_haptic(2, 12);
 				}
 				else if (total>0) {
 					if (bricked_view_mode == BRICKED_VIEW_SHELF) {
@@ -4190,9 +4589,10 @@ int main (int argc, char *argv[]) {
 					readyResume(entry);
 
 				if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_FN1)) {
-					// BrickedUI: FN1 toggles Favorite on selected game + micro-toast
+					// BrickedUI: FN1 toggles Favorite on selected game + micro-toast + haptic
 					int added = BrickedUI_toggleFavorite(entry->path);
 					BrickedUI_showToast(added ? "Added to Favorites" : "Removed Favorite", added ? 0xF5B818 : 0x565E6A);
+					BrickedUI_haptic(2, 14);
 					if (exactMatch(top->path, FAUX_FAVS_PATH)) {
 						Directory* old_top = top;
 						top = Directory_new(FAUX_FAVS_PATH, 0);
@@ -4204,7 +4604,7 @@ int main (int argc, char *argv[]) {
 					dirty = 1;
 				}
 				else if (total>0 && entry && entry->type == ENTRY_ROM && PAD_justPressed(BTN_FN2)) {
-					// BrickedUI: FN2 cycles game status tag (Playing / Beaten / Backlog / None) + micro-toast
+					// BrickedUI: FN2 cycles game status tag (Playing / Beaten / Backlog / None) + micro-toast + haptic
 					BrickedStatusTag nt = BrickedUI_cycleStatusTag(entry->path);
 					const char* tl = BrickedUI_statusTagLabel(nt);
 					char tmsg[48];
@@ -4213,6 +4613,7 @@ int main (int argc, char *argv[]) {
 					uint32_t tc = (nt == BRICKED_STATUS_PLAYING) ? 0x22A062 : ((nt == BRICKED_STATUS_BEATEN) ? 0xD89818 : ((nt == BRICKED_STATUS_BACKLOG) ? 0x4A6FA5 : 0x565E6A));
 					BrickedUI_showToast(tmsg, tc);
 					BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+					BrickedUI_haptic(2, 14);
 					if (exactMatch(top->path, FAUX_PLAYING_PATH) || exactMatch(top->path, FAUX_BACKLOG_PATH)) {
 						char rpath[256]; snprintf(rpath, sizeof(rpath), "%s", top->path);
 						Directory* old_top = top;
@@ -4701,11 +5102,22 @@ int main (int argc, char *argv[]) {
 #ifdef BRICKED_EMBEDDED_MINARCH
 				if (Minarch_getPausedScreenshot()) paused_surf = Minarch_getPausedScreenshot();
 #endif
-				BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
-				                     bricked_cached_items, total, top->selected,
-				                     bricked_cart_mode, paused_surf,
-				                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, &bricked_cfg, bricked_bat_pct);
-				BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', bricked_bat_pct);
+				if (bricked_switcher_open) {
+					BrickedSwitcherBuf sw_buf[MAX_RECENTS + 1];
+					BrickedSwitcherItem sw_items[MAX_RECENTS + 1];
+					int sw_cnt = brickedBuildSwitcher(sw_buf, sw_items, MAX_RECENTS + 1);
+					if (sw_cnt > 0 && bricked_switcher_idx >= sw_cnt) bricked_switcher_idx = sw_cnt - 1;
+					BrickedUI_renderSwitcher(screen, sw_items, sw_cnt, bricked_switcher_idx, bricked_bat_pct);
+					const char* sw_title = (sw_cnt > 0 && bricked_switcher_idx >= 0) ? sw_buf[bricked_switcher_idx].title : "";
+					BrickedUI_syncLED(BrickedUI_getGameAccentColor(sw_title), bricked_suspended_rom[0] != '\0', bricked_bat_pct);
+				} else {
+					BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
+					                     bricked_cached_items, total, top->selected,
+					                     bricked_cart_mode, paused_surf,
+					                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, &bricked_cfg, bricked_bat_pct);
+					const char* cur_title = (total > 0 && top->selected >= 0 && top->selected < total) ? ((Entry*)top->entries->items[top->selected])->name : "";
+					BrickedUI_syncLED(BrickedUI_getGameAccentColor(cur_title), bricked_suspended_rom[0] != '\0', bricked_bat_pct);
+				}
 				if (bricked_just_shrunk) {
 					BrickedUI_playShrinkAnim(screen, paused_surf, bricked_view_mode, 0);
 					bricked_just_shrunk = 0;

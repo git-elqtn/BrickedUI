@@ -327,7 +327,7 @@ int main(int argc , char* argv[]) {
 			last_led_sync_ms = now_ms;
 			int is_chg = 0, bat_pct = 100;
 			PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
-			BrickedUI_syncLED(0, 0, bat_pct);
+			BrickedUI_syncLED(BrickedUI_getGameAccentColor(game.name), 0, bat_pct);
 		}
 
 		if (has_pending_opt_change) {
@@ -705,6 +705,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 	int has_pending_opt_change = 0;
 	uint32_t session_start_ms = SDL_GetTicks();
 	uint32_t last_led_sync_ms = 0;
+	uint32_t last_sram_flush_ms = session_start_ms;
 
 	while (!quit) {
 		GFX_startFrame();
@@ -713,6 +714,13 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		run_frame();
 		RA_doFrame();
 		Notification_update(now_ms);
+
+		// Periodic Auto-SRAM Flush every 60 seconds during active gameplay
+		if (now_ms - last_sram_flush_ms >= 60000) {
+			last_sram_flush_ms = now_ms;
+			SRAM_write();
+			RTC_write();
+		}
 
 		{
 			static int last_volume = -1;
@@ -748,7 +756,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 			last_led_sync_ms = now_ms;
 			int is_chg = 0, bat_pct = 100;
 			PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
-			BrickedUI_syncLED(0, 0, bat_pct);
+			BrickedUI_syncLED(BrickedUI_getGameAccentColor(game.name), 0, bat_pct);
 		}
 
 		if (has_pending_opt_change) {
@@ -802,6 +810,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		}
 
 		SND_overrideMute(1);
+		SDL_Delay(10); // Zero-pop ALSA silence drain
 		SND_removeDeviceWatcher();
 		SND_quit();
 
@@ -836,6 +845,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 	snprintf(last_tag, sizeof(last_tag), "%s", core.tag);
 
 	SND_overrideMute(1);
+	SDL_Delay(10); // Zero-pop ALSA silence drain
 	minarchRestoreHomeDisplay(shared_screen, last_tag, 0);
 	BrickedUI_playPowerOffCollapse(screen, quit_shot);
 	if (quit_shot) SDL_FreeSurface(quit_shot);

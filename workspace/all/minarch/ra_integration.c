@@ -12,6 +12,7 @@
 #include "ra_sync.h"
 #include "defines.h"
 #include "api.h"
+#include "../nextui/brickedui_theme.h"
 
 #define RA_UTIL_NEED_SDL
 #include "ra_util.h"
@@ -1294,6 +1295,8 @@ static void ra_event_handler(const rc_client_event_t* event, rc_client_t* client
 		badge_icon = RA_Badges_getNotificationSize(event->achievement->badge_name, false);
 		Notification_push(ra_get_conn_state() != CONN_ONLINE ? NOTIFICATION_OFFLINE_ACHIEVEMENT : NOTIFICATION_ACHIEVEMENT,
 		                  message, badge_icon);
+		BrickedUI_flashLedCue(0xF5C428u, 1500);
+		BrickedUI_haptic(5, 45);
 		RA_LOG_INFO("[AWARD_TRIGGER] Achievement unlocked: %s (id=%u, points=%d, "
 		            "offline=%d, syncing=%d, time_now=%lld)\n",
 		       event->achievement->title, event->achievement->id,

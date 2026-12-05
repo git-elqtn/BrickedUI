@@ -65,6 +65,7 @@ static char* bricked_led_mode_labels[] = {
 	"Breath",
 	"Rainbow",
 	"Warm",
+	"Game",
 	NULL
 };
 static char* bricked_led_brt_labels[] = {
