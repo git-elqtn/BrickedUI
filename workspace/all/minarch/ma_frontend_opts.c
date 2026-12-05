@@ -147,12 +147,13 @@ void BrickedDisplay_applyPreset(int preset, int save_pref) {
 	if (sh_file) {
 		int idx = findShaderIdxByName(sh_file);
 		if (idx >= 0) {
+			GFX_resetShaders();
 			Config_syncShaders(config.shaders.options[SH_NROFSHADERS].key, 1);
 			Config_syncShaders(config.shaders.options[SH_SHADER1].key, idx);
 			Config_syncShaders(config.shaders.options[SH_SHADER1_FILTER].key, 1); // LINEAR for sharp-shimmerless area integration
 			Config_syncShaders(config.shaders.options[SH_SRCTYPE1].key, 0);       // source
 			Config_syncShaders(config.shaders.options[SH_SCALETYPE1].key, 0);     // source
-			Config_syncShaders(config.shaders.options[SH_UPSCALE1].key, 8);       // screen (native viewport)
+			Config_syncShaders(config.shaders.options[SH_UPSCALE1].key, 8);       // screen (adapts to Full Width & Native 4x)
 			Config_syncFrontend(config.frontend.options[FE_OPT_EFFECT].key, EFFECT_NONE);
 			Config_syncFrontend(config.frontend.options[FE_OPT_SHARPNESS].key, 0); // NEAREST 1:1 blit
 			applyShaderSettings();

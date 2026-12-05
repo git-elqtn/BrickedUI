@@ -1,10 +1,10 @@
 /*
  * BrickedUI — Vivid / Saturated Modern IPS Shader
- * Punchy saturation & contrast with shimmerless sharp pixels and clean IPS micro-grid.
+ * Punchy saturation & contrast with shimmerless sharp pixels and ultra-subtle IPS micro-grid.
  */
 
-#pragma parameter VIVID_GRID_RATIO "IPS Gridline Thickness" 0.22 0.00 0.45 0.01
-#pragma parameter VIVID_GRID_OPACITY "IPS Gridline Opacity" 0.30 0.00 0.80 0.02
+#pragma parameter VIVID_GRID_RATIO "IPS Gridline Thickness" 0.18 0.00 0.40 0.01
+#pragma parameter VIVID_GRID_OPACITY "IPS Gridline Opacity" 0.18 0.00 0.60 0.02
 
 #if defined(VERTEX)
 
@@ -64,8 +64,8 @@ uniform COMPAT_PRECISION vec2 TextureSize;
 uniform COMPAT_PRECISION float VIVID_GRID_RATIO;
 uniform COMPAT_PRECISION float VIVID_GRID_OPACITY;
 #else
-#define VIVID_GRID_RATIO 0.22
-#define VIVID_GRID_OPACITY 0.30
+#define VIVID_GRID_RATIO 0.18
+#define VIVID_GRID_OPACITY 0.18
 #endif
 
 COMPAT_VARYING vec2 pixel;
@@ -100,10 +100,10 @@ void main() {
     vec2 mod_texel = texel_br - vec2(0.5, 0.5) + interp_ratio;
     vec3 curr = COMPAT_TEXTURE(Texture, mod_texel / TextureSize).rgb;
 
-    // Gentle saturation boost (+18%) with crisp contrast
+    // Punchy modern IPS saturation (+28%) & crisp contrast
     float luma = dot(curr, vec3(0.299, 0.587, 0.114));
-    vec3 sat = mix(vec3(luma), curr, 1.18);
-    sat = clamp((sat - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+    vec3 sat = mix(vec3(luma), curr, 1.28);
+    sat = clamp((sat - 0.5) * 1.08 + 0.5, 0.0, 1.0);
 
     FragColor = vec4(sat * grid_factor, 1.0);
 }

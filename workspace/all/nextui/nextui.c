@@ -2587,11 +2587,11 @@ static int brickedHttpDownload(const char* url, const char* out_path, int timeou
 	brickedShellEscape(out_path, e_out, sizeof(e_out));
 	if (use_curl) {
 		snprintf(cmd, sizeof(cmd),
-		         "curl -k -L -s -f --connect-timeout 8 --max-time %d '%s' -o '%s' >/dev/null 2>&1",
+		         "curl -k -L -s -f -A 'BrickedUI/1.0' --connect-timeout 8 --max-time %d '%s' -o '%s' >/dev/null 2>&1",
 		         timeout_s, e_url, e_out);
 	} else {
 		snprintf(cmd, sizeof(cmd),
-		         "wget --no-check-certificate -q -T %d -O '%s' '%s' >/dev/null 2>&1",
+		         "wget --no-check-certificate -U 'BrickedUI/1.0' -q -T %d -O '%s' '%s' >/dev/null 2>&1",
 		         timeout_s, e_out, e_url);
 	}
 	return (system(cmd) == 0);

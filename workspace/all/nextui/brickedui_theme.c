@@ -113,6 +113,8 @@ static float shelf_vel = 0.0f;
 static float list_pos = 0.0f;
 static float list_vel = 0.0f;
 static float opts_sel_anim = 0.0f;
+static float opts_slide = 1.0f;
+static int opts_animating = 0;
 static float gloss_sweep = 1.0f;
 static int sparkle_tick = 0;
 static float slots_slide = 1.0f;
@@ -1117,7 +1119,8 @@ static void writeSysfsStr(const char* path, const char* val) {
 
 static void applyZoneSysfs(const char* scale_path, const char* zone_id, int mode, int brt, uint32_t col, int force_eff) {
 	char bbuf[16], cbuf[16], ebuf[8], p[64];
-	int eff = (force_eff > 0) ? force_eff : ((mode == 2) ? 5 : ((mode == 3) ? 6 : 4));
+	// Real TrimUI Brick sysfs effect IDs: 2=Breathe, 4=Static, 8=Rainbow (5=Blink1, 6=Blink2)
+	int eff = (force_eff > 0) ? force_eff : ((mode == 2) ? 2 : ((mode == 3) ? 8 : 4));
 	int out_brt = (mode == 0) ? 0 : brt;
 	snprintf(bbuf, sizeof(bbuf), "%d\n", out_brt);
 	if (scale_path) writeSysfsStr(scale_path, bbuf);
@@ -1127,7 +1130,7 @@ static void applyZoneSysfs(const char* scale_path, const char* zone_id, int mode
 		snprintf(p, sizeof(p), "/sys/class/led_anim/effect_cycles_%s", zone_id);
 		writeSysfsStr(p, "-1\n");
 		snprintf(p, sizeof(p), "/sys/class/led_anim/effect_duration_%s", zone_id);
-		writeSysfsStr(p, (eff == 5) ? "1500\n" : "1000\n");
+		writeSysfsStr(p, (eff == 2) ? "2000\n" : ((eff == 8) ? "3000\n" : "1000\n"));
 		snprintf(p, sizeof(p), "/sys/class/led_anim/effect_rgb_hex_%s", zone_id);
 		writeSysfsStr(p, cbuf);
 		snprintf(p, sizeof(p), "/sys/class/led_anim/effect_%s", zone_id);
@@ -1160,7 +1163,7 @@ void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct
 	int m0 = global_mute ? 0 : zone_led_mode[0];
 	uint32_t c0 = (m0 == 4) ? 0xFFE4B8u : base_col;
 	int f0 = 0;
-	if (low_bat && m0 != 0) { c0 = 0xE83820u; f0 = 5; } // gentle red/amber pulse on low battery
+	if (low_bat && m0 != 0) { c0 = 0xE83820u; f0 = 2; } // smooth red breathe on low battery
 	applyZoneSysfs("/sys/class/led_anim/max_scale", "m", m0, zone_led_brt[0], c0, f0);
 
 	// Zone 1: Triggers (lr)
@@ -1202,6 +1205,16 @@ void BrickedUI_onViewSwitch(int selected) {
 void BrickedUI_onSlotsOpen(void) {
 	slots_slide = 0.0f;
 	BrickedUI_playSFX(BRICKED_SFX_FLIP);
+}
+
+void BrickedUI_onOptionsOpen(void) {
+	opts_slide = 0.0f;
+	opts_sel_anim = 0.0f;
+	opts_animating = 1;
+}
+
+int BrickedUI_isOptionsAnimating(void) {
+	return opts_animating;
 }
 
 int BrickedUI_isAnimating(void) {
@@ -1632,34 +1645,28 @@ static void drawVisualValue240(SDL_Surface* s, int right_x, int ry, const char* 
 		return;
 	}
 
-	// 2) Segmented Graphic Slider Bar for "< X/Y >" or "< X% >"
+	// 2) Pure Visual Step Bars for "< X/Y >" and "< X% >" / "X%" (no % text clutter!)
 	int v = 0, mv = 0;
 	if (sscanf(val, "< %d/%d >", &v, &mv) == 2 && mv > 0) {
-		char nbuf[12]; snprintf(nbuf, sizeof(nbuf), "%d", v);
-		int nw = measureVWF(nbuf, 1);
-		int segs = 8, bw = segs * 5 + 2;
-		int bx = right_x - nw - 6 - bw;
+		int segs = 10, bw = segs * 5;
+		int bx = right_x - bw;
 		int filled = (v * segs + mv / 2) / mv;
 		if (v > 0 && filled == 0) filled = 1;
 		for (int k = 0; k < segs; k++) {
 			fillRect(s, bx + k * 5, ry + 2, 4, 7, (k < filled) ? (sel ? th->accent : th->ink) : th->barLine);
 			if (k < filled && sel) fillRect(s, bx + k * 5, ry + 2, 4, 2, th->accentHi);
 		}
-		drawVWF(s, nbuf, right_x - nw, ry + 2, sel ? th->accent : th->ink, 1);
 		return;
 	}
-	if (sscanf(val, "< %d%% >", &v) == 1) {
-		char nbuf[12]; snprintf(nbuf, sizeof(nbuf), "%d%%", v);
-		int nw = measureVWF(nbuf, 1);
-		int segs = 5, bw = segs * 6 + 2;
-		int bx = right_x - nw - 6 - bw;
+	if (sscanf(val, "< %d%% >", &v) == 1 || sscanf(val, "%d%%", &v) == 1) {
+		int segs = 5, bw = segs * 9;
+		int bx = right_x - bw;
 		int filled = (v * segs + 50) / 100;
 		if (v > 0 && filled == 0) filled = 1;
 		for (int k = 0; k < segs; k++) {
-			fillRect(s, bx + k * 6, ry + 2, 5, 7, (k < filled) ? (sel ? th->accent : th->ink) : th->barLine);
-			if (k < filled && sel) fillRect(s, bx + k * 6, ry + 2, 5, 2, th->accentHi);
+			fillRect(s, bx + k * 9, ry + 2, 7, 7, (k < filled) ? (sel ? th->accent : th->ink) : th->barLine);
+			if (k < filled && sel) fillRect(s, bx + k * 9, ry + 2, 7, 2, th->accentHi);
 		}
-		drawVWF(s, nbuf, right_x - nw, ry + 2, sel ? th->accent : th->ink, 1);
 		return;
 	}
 
@@ -2499,6 +2506,11 @@ void BrickedUI_renderOptionsList(SDL_Surface* target,
 	if (!gba_fb) gba_fb = SDL_CreateRGBSurfaceWithFormat(0, 240, 160, 32, SDL_PIXELFORMAT_ARGB8888);
 	if (!gba_fb) return;
 	anim_tick++;
+	opts_animating = 0;
+
+	opts_slide += (1.0f - opts_slide) * 0.34f;
+	if (opts_slide > 0.99f) opts_slide = 1.0f;
+	else opts_animating = 1;
 
 	const BrickedTheme* th = &THEMES[cur_theme];
 	uint32_t moodLight = 0xBCECD2;
@@ -2506,7 +2518,7 @@ void BrickedUI_renderOptionsList(SDL_Surface* target,
 
 	drawHardwareBg(gba_fb, mood, moodLight, 0);
 
-	int x = 8, y = 7, w = 224, h = 135;
+	int x = 8, y = 7 + (int)((1.0f - opts_slide) * 90.0f), w = 224, h = 135;
 	drawSculptedFrame(gba_fb, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
 	fillRect(gba_fb, x + 2, y + 2, w - 4, 14, th->ink);
 	drawVWFClipped(gba_fb, (title && title[0]) ? title : "Options", x + 8, y + 5, 160, 0xFFFFFF, 1);
@@ -2522,17 +2534,26 @@ void BrickedUI_renderOptionsList(SDL_Surface* target,
 	if (win < 0) win = 0;
 
 	float target_vis = (float)(selected - win);
-	if (fabsf(target_vis - opts_sel_anim) > 3.5f) opts_sel_anim = target_vis;
-	opts_sel_anim += (target_vis - opts_sel_anim) * 0.42f;
+	if (fabsf(target_vis - opts_sel_anim) > 4.5f) opts_sel_anim = target_vis;
+	opts_sel_anim += (target_vis - opts_sel_anim) * 0.38f;
 	if (fabsf(target_vis - opts_sel_anim) < 0.02f) opts_sel_anim = target_vis;
+	else opts_animating = 1;
+
+	for (int k = 0; k < max_vis && (win + k) < count; k++) {
+		int ry = y + 20 + k * 18;
+		pxNotchedRect(gba_fb, x + 6, ry, w - 12, 15, th->floor);
+		fillRect(gba_fb, x + 8, ry, w - 16, 1, 0xFFFFFF);
+	}
+	if (count > 0) {
+		int hl_y = y + 20 + (int)roundf(opts_sel_anim * 18.0f);
+		pxNotchedRect(gba_fb, x + 6, hl_y, w - 12, 15, mood);
+		fillRect(gba_fb, x + 7, hl_y + 2, 2, 11, 0xFFFFFF);
+	}
 
 	for (int k = 0; k < max_vis && (win + k) < count; k++) {
 		int i = win + k;
 		int ry = y + 20 + k * 18;
 		int sel = (i == selected);
-		pxNotchedRect(gba_fb, x + 6, ry, w - 12, 15, sel ? mood : th->floor);
-		if (!sel) fillRect(gba_fb, x + 8, ry, w - 16, 1, 0xFFFFFF);
-		else fillRect(gba_fb, x + 7, ry + 2, 2, 11, 0xFFFFFF);
 
 		const char* val = (await_input && sel) ? "PRESS KEY..." : (values ? values[i] : NULL);
 		int vw = val ? measureVWF(val, 1) : 0;

@@ -1,10 +1,10 @@
 /*
  * BrickedUI — Backlit GBA SP (AGS-101) LCD Shader
- * Bright, punchy backlit TFT with crisp dark pixel grid at any scale.
+ * Brighter, crisp backlit TFT with cleaner whites and refined LCD pixel matrix.
  */
 
-#pragma parameter SP_GRID_RATIO "LCD Gridline Thickness" 0.25 0.00 0.50 0.01
-#pragma parameter SP_GRID_OPACITY "LCD Gridline Opacity" 0.68 0.00 1.00 0.02
+#pragma parameter SP_GRID_RATIO "LCD Gridline Thickness" 0.20 0.00 0.45 0.01
+#pragma parameter SP_GRID_OPACITY "LCD Gridline Opacity" 0.42 0.00 1.00 0.02
 
 #if defined(VERTEX)
 
@@ -64,8 +64,8 @@ uniform COMPAT_PRECISION vec2 TextureSize;
 uniform COMPAT_PRECISION float SP_GRID_RATIO;
 uniform COMPAT_PRECISION float SP_GRID_OPACITY;
 #else
-#define SP_GRID_RATIO 0.25
-#define SP_GRID_OPACITY 0.68
+#define SP_GRID_RATIO 0.20
+#define SP_GRID_OPACITY 0.42
 #endif
 
 COMPAT_VARYING vec2 pixel;
@@ -100,17 +100,17 @@ void main() {
     vec2 mod_texel = texel_br - vec2(0.5, 0.5) + interp_ratio;
     vec3 curr = COMPAT_TEXTURE(Texture, mod_texel / TextureSize).rgb;
 
-    // Bright AGS-101 backlit gamma & clean vibrant color matrix
-    vec3 lin = pow(max(curr, vec3(0.0)), vec3(2.20));
+    // Bright backlit AGS-101 response (punchier & brighter than AGB-001)
+    vec3 lin = pow(max(curr, vec3(0.0)), vec3(2.12));
     mat3 sp101_mat = mat3(
-        0.920, 0.045, 0.055,
-        0.075, 0.875, 0.045,
-        0.005, 0.080, 0.900
+        0.950, 0.030, 0.035,
+        0.045, 0.920, 0.035,
+        0.005, 0.050, 0.930
     );
     lin = clamp(sp101_mat * lin, 0.0, 1.0);
 
     vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
-    srgb = clamp(srgb * 1.10, 0.0, 1.0);
+    srgb = clamp(srgb * 1.14, 0.0, 1.0);
     FragColor = vec4(srgb * grid_factor, 1.0);
 }
 #endif

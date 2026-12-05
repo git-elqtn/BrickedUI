@@ -741,6 +741,7 @@ int Menu_options(MenuList* list) {
 	
 	OptionSaveChanges_updateDesc();
 	OptionAchievements_updateDesc();
+	BrickedUI_onOptionsOpen();
 	
 	int defer_menu = false;
 	while (show_options) {
@@ -904,7 +905,7 @@ int Menu_options(MenuList* list) {
 			BrickedUI_setHud(show_settings, GetBrightness(), GetVolume());
 			BrickedUI_renderOptionsList(screen, title, opt_names, opt_vals, opt_n, selected, desc, await_input);
 			GFX_flip(screen);
-			dirty = 0;
+			dirty = BrickedUI_isOptionsAnimating() ? 1 : 0;
 		} else {
 			GFX_delay();
 		}

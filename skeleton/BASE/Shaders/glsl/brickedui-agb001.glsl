@@ -1,15 +1,12 @@
 /*
- * BrickedUI — Realistic GBA LCD Shader (Crisp Dark Pixel Grid + Authentic AGB-001 Color)
- * Calibrated for TrimUI Brick / TrimUI Brick Hammer (1024x682 Full-Width Aspect & 960x640 Native)
- *
- * Combines area-integrated sharp-shimmerless pixel sampling with a high-contrast dark LCD
- * pixel matrix (matching the crispness of Soft LCD's grid) and accurate GBA color correction.
+ * BrickedUI — Authentic GBA LCD Shader (AGB-001 Color + Fine Area-Integrated Grid)
+ * Adapts seamlessly to both Full-Width (1024x682) and Native 4x (960x640) via OutputSize.
  */
 
-#pragma parameter AGB_GAMMA "GBA Native Gamma" 2.35 1.80 3.00 0.05
-#pragma parameter AGB_GRID_RATIO "LCD Gridline Thickness" 0.25 0.00 0.50 0.01
-#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.78 0.00 1.00 0.02
-#pragma parameter AGB_COLOR "GBA Color Correction" 0.80 0.00 1.00 0.05
+#pragma parameter AGB_GAMMA "GBA Native Gamma" 2.40 1.80 3.00 0.05
+#pragma parameter AGB_GRID_RATIO "LCD Gridline Thickness" 0.22 0.00 0.45 0.01
+#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.62 0.00 1.00 0.02
+#pragma parameter AGB_COLOR "GBA Color Correction" 0.85 0.00 1.00 0.05
 
 #if defined(VERTEX)
 
@@ -71,17 +68,16 @@ uniform COMPAT_PRECISION float AGB_GRID_RATIO;
 uniform COMPAT_PRECISION float AGB_GRID_OPACITY;
 uniform COMPAT_PRECISION float AGB_COLOR;
 #else
-#define AGB_GAMMA 2.35
-#define AGB_GRID_RATIO 0.25
-#define AGB_GRID_OPACITY 0.78
-#define AGB_COLOR 0.80
+#define AGB_GAMMA 2.40
+#define AGB_GRID_RATIO 0.22
+#define AGB_GRID_OPACITY 0.62
+#define AGB_COLOR 0.85
 #endif
 
 COMPAT_VARYING vec2 pixel;
 COMPAT_VARYING vec2 invscale;
 
 void main() {
-    // Area-integrated sharp-shimmerless coordinates + crisp dark LCD pixel grid
     vec2 pixel_tl = invscale * floor(pixel);
     vec2 pixel_br = invscale * ceil(pixel);
     vec2 texel_tl = floor(pixel_tl);
@@ -110,7 +106,7 @@ void main() {
     vec2 mod_texel = texel_br - vec2(0.5, 0.5) + interp_ratio;
     vec3 curr = COMPAT_TEXTURE(Texture, mod_texel / TextureSize).rgb;
 
-    // Authentic GBA color correction with clean blacks (zero milky haze)
+    // Authentic warm AGB-001 color response
     vec3 lin = pow(max(curr, vec3(0.0)), vec3(AGB_GAMMA));
     mat3 agb_mat = mat3(
          0.845, 0.090, 0.160,
@@ -121,7 +117,6 @@ void main() {
     lin = mix(lin, gba_lin, AGB_COLOR);
 
     vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
-    // Gentle brightness compensation for dark pixel gridlines so image stays vivid
     srgb = clamp(srgb * 1.12, 0.0, 1.0);
     FragColor = vec4(srgb * grid_factor, 1.0);
 }

@@ -189,10 +189,12 @@ void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct
 void BrickedUI_forceSyncLED(void);
 void BrickedUI_clearArtCache(void);
 
-// 60fps animation triggers & state (List + Shelf spring physics)
+// 60fps animation triggers & state (List + Shelf + In-Game Options spring physics)
 void BrickedUI_onNavigate(int dir, int view_mode);
 void BrickedUI_onViewSwitch(int selected);
 void BrickedUI_onSlotsOpen(void);
+void BrickedUI_onOptionsOpen(void);
+int  BrickedUI_isOptionsAnimating(void);
 int  BrickedUI_isAnimating(void);
 
 // Blocking 60Hz tactile transition sequences (launch / switch-off / shrink / resume)

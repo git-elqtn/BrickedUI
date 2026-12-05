@@ -253,8 +253,10 @@ package: tidy
 	mv ./build/SYSTEM ./build/PAYLOAD/.system
 	cp -R ./build/BOOT/.tmp_update ./build/PAYLOAD/
 	cp -R ./build/EXTRAS/Tools ./build/PAYLOAD/
+	cp -R ./build/BASE/Overlays ./build/PAYLOAD/
+	cp -R ./build/BASE/Shaders ./build/PAYLOAD/
 	
-	cd ./build/PAYLOAD && zip -r MinUI.zip .system .tmp_update Tools
+	cd ./build/PAYLOAD && zip -r MinUI.zip .system .tmp_update Tools Overlays Shaders
 	mv ./build/PAYLOAD/MinUI.zip ./build/BASE
 
 	# Fetch, rename, and stage vendored packages
