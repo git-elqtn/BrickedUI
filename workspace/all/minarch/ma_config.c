@@ -432,6 +432,19 @@ void Config_quit(void) {
 	for (int i=0; core_button_mapping[i].name; i++) {
 		free(core_button_mapping[i].name);
 	}
+	memset(core_button_mapping, 0, sizeof(core_button_mapping));
+	for (int i=0; config.frontend.options[i].key; i++) {
+		config.frontend.options[i].value = config.frontend.options[i].default_value;
+		config.frontend.options[i].lock = 0;
+	}
+	for (int i=0; config.shaders.options[i].key; i++) {
+		config.shaders.options[i].value = config.shaders.options[i].default_value;
+		config.shaders.options[i].lock = 0;
+	}
+	config.core.count = 0;
+	config.core.changed = 0;
+	config.loaded = CONFIG_NONE;
+	config.initialized = 0;
 }
 static void Config_readOptionsString(char* cfg) {
 	if (!cfg) return;
@@ -615,9 +628,9 @@ void Config_load(void) {
 	config.loaded = override ? CONFIG_GAME : CONFIG_CONSOLE;
 }
 void Config_free(void) {
-	if (config.system_cfg) free(config.system_cfg);
-	if (config.default_cfg) free(config.default_cfg);
-	if (config.user_cfg) free(config.user_cfg);
+	if (config.system_cfg) { free(config.system_cfg); config.system_cfg = NULL; }
+	if (config.default_cfg) { free(config.default_cfg); config.default_cfg = NULL; }
+	if (config.user_cfg) { free(config.user_cfg); config.user_cfg = NULL; }
 }
 void Config_readOptions(void) {
 	Config_readOptionsString(config.system_cfg);

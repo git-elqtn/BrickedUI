@@ -17,8 +17,8 @@ endif
 all:
 ifeq ($(PLATFORM), desktop)
 	cd ./$(PLATFORM) && make early # eg. other libs
-	cd ./all/nextui/ && make
 	cd ./all/minarch/ && make
+	cd ./all/nextui/ && make
 	#cd ./all/libbatmondb/ && make
 	#cd ./all/battery/ && make
 	cd ./all/clock/ && make
@@ -41,8 +41,8 @@ endif
 	cd ./$(PLATFORM)/libmsettings && make
 	cd ./$(PLATFORM) && make early # eg. other libs
 	cd ./$(PLATFORM)/keymon && make
-	cd ./all/nextui/ && make
 	cd ./all/minarch/ && make
+	cd ./all/nextui/ && make
 	cd ./all/battery/ && make
 	cd ./all/clock/ && make
 	cd ./all/libbatmondb/ && make

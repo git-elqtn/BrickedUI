@@ -171,4 +171,5 @@ void Core_quit(void) {
 }
 void Core_close(void) {
 	if (core.handle) dlclose(core.handle);
+	memset(&core, 0, sizeof(core));
 }

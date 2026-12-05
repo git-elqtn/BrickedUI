@@ -334,8 +334,21 @@ int16_t input_state_callback(unsigned port, unsigned device, unsigned index, uns
 }
 ///////////////////////////////
 
+static int input_initialized = 0;
+
+void Input_reset(void) {
+	input_initialized = 0;
+	ignore_menu = 0;
+	menu_hold_triggered = 0;
+	buttons = 0;
+	has_custom_controllers = 0;
+	gamepad_type = 0;
+	for (int i = 0; default_button_mapping[i].name; i++) {
+		default_button_mapping[i].ignore = 0;
+	}
+}
+
 void Input_init(const struct retro_input_descriptor *vars) {
-	static int input_initialized = 0;
 	if (input_initialized) return;
 
 	LOG_info("Input_init\n");

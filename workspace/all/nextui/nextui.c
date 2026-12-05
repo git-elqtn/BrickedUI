@@ -13,7 +13,11 @@
 #include "api.h"
 #include "utils.h"
 #include "config.h"
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include "brickedui_theme.h"
+#include "../minarch/ma_embedded.h"
 #include <sys/resource.h>
 #include <pthread.h>
 #include <assert.h>
@@ -1368,6 +1372,9 @@ static int autoResume(void) {
 }
 
 static void openPak(char* path) {
+#ifdef BRICKED_EMBEDDED_MINARCH
+	Minarch_unloadPausedGame(1);
+#endif
 	BrickedUI_audioQuit();
 	saveLast(path);
 
@@ -1410,6 +1417,46 @@ static int runFnAction(int index) {
 	queueNext(cmd);
 	return 1;
 }
+#ifdef BRICKED_EMBEDDED_MINARCH
+static int brickedResolveLibretroCore(const char* emu_launch_sh, char* core_out, size_t core_sz) {
+	FILE* f = fopen(emu_launch_sh, "r");
+	if (!f) return 0;
+	int uses_minarch = 0;
+	char emu_exe[128] = {0};
+	char line[512];
+	while (fgets(line, sizeof(line), f)) {
+		if (strstr(line, "minarch.elf")) uses_minarch = 1;
+		if (strncmp(line, "EMU_EXE=", 8) == 0) {
+			const char* v = line + 8;
+			while (*v == '"' || *v == '\'' || *v == ' ') v++;
+			size_t j = 0;
+			while (*v && *v != '"' && *v != '\'' && *v != '\n' && *v != '\r' && *v != ' ' && j + 1 < sizeof(emu_exe)) {
+				emu_exe[j++] = *v++;
+			}
+			emu_exe[j] = '\0';
+		}
+	}
+	fclose(f);
+	if (!uses_minarch || !emu_exe[0]) return 0;
+
+	// 1. Check inside the .pak directory first (EXTRAS cores like MGBA.pak/mgba_libretro.so)
+	char pak_dir[256];
+	snprintf(pak_dir, sizeof(pak_dir), "%s", emu_launch_sh);
+	char* sl = strrchr(pak_dir, '/');
+	if (sl) {
+		*sl = '\0';
+		snprintf(core_out, core_sz, "%s/%s_libretro.so", pak_dir, emu_exe);
+		if (exists(core_out)) return 1;
+	}
+	// 2. Check CORES_PATH (stock cores like gpsp_libretro.so)
+	const char* cdir = getenv("CORES_PATH");
+	if (!cdir || !cdir[0]) cdir = SYSTEM_PATH "/cores";
+	snprintf(core_out, core_sz, "%s/%s_libretro.so", cdir, emu_exe);
+	if (exists(core_out)) return 1;
+	return 0;
+}
+#endif
+
 static void openRom(char* path, char* last) {
 	LOG_info("openRom(%s,%s)\n", path, last);
 
@@ -1429,7 +1476,9 @@ static void openRom(char* path, char* last) {
 	char emu_name[256];
 	getEmuName(sd_path, emu_name);
 
+	int explicit_slot = -1;
 	if (bricked_resume_slot >= 0) {
+		explicit_slot = bricked_resume_slot;
 		putInt(RESUME_SLOT_PATH, bricked_resume_slot);
 		bricked_resume_slot = -1;
 		should_resume = 0;
@@ -1437,6 +1486,7 @@ static void openRom(char* path, char* last) {
 	else if (should_resume) {
 		char slot[16];
 		getFile(slot_path, slot, 16);
+		explicit_slot = atoi(slot);
 		putFile(RESUME_SLOT_PATH, slot);
 		should_resume = 0;
 
@@ -1446,7 +1496,7 @@ static void openRom(char* path, char* last) {
 
 			// get disc for state
 			char disc_path_path[256];
-			sprintf(disc_path_path, "%s/.minui/%s/%s.%s.txt", SHARED_USERDATA_PATH, emu_name, rom_file, slot); // /.userdata/arm-480/.minui/<EMU>/<romname>.ext.0.txt
+			sprintf(disc_path_path, "%s/.minui/%s/%s.%s.txt", SHARED_USERDATA_PATH, emu_name, rom_file, slot);
 
 			if (exists(disc_path_path)) {
 				// switch to disc path
@@ -1471,10 +1521,46 @@ static void openRom(char* path, char* last) {
 		BrickedUI_setStatusTag(sd_path, BRICKED_STATUS_PLAYING);
 	}
 	BrickedUI_audioQuit();
-	// NOTE: escapeSingleQuotes() modifies the passed string
-	// so we need to save the path before we call that
 	addRecent(recent_path, recent_alias); // yiiikes
 	saveLast(last==NULL ? sd_path : last);
+
+#ifdef BRICKED_EMBEDDED_MINARCH
+	{
+		char core_path[256];
+		if (brickedResolveLibretroCore(emu_path, core_path, sizeof(core_path))) {
+			char sd_esc[256];
+			snprintf(sd_esc, sizeof(sd_esc), "%s", sd_path);
+			char act[272];
+			sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_esc));
+			system(act);
+
+			// If resuming the live in-RAM paused game without an explicit Y-drawer slot, pass -1 for instant resume
+			int in_ram_same = (Minarch_hasPausedGame() && exactMatch((char*)Minarch_getPausedRomPath(), sd_path));
+			int pass_slot = in_ram_same ? ((explicit_slot >= 0 && explicit_slot < 8) ? explicit_slot : -1) : ((explicit_slot >= 0) ? explicit_slot : 8);
+
+			int paused_in_ram = Minarch_launchOrResume(&screen, core_path, sd_path, emu_name, pass_slot);
+			system("gametimectl.elf stop_all >/dev/null 2>&1 &");
+
+			if (paused_in_ram) {
+				snprintf(bricked_suspended_rom, sizeof(bricked_suspended_rom), "%s", sd_path);
+				if (bricked_suspended_surf) { SDL_FreeSurface(bricked_suspended_surf); bricked_suspended_surf = NULL; }
+			} else {
+				bricked_suspended_rom[0] = '\0';
+				if (bricked_suspended_surf) { SDL_FreeSurface(bricked_suspended_surf); bricked_suspended_surf = NULL; }
+			}
+			startgame = 0;
+			bricked_cache_dirty = 1;
+			BrickedUI_clearSlotCache();
+			dirty = 1;
+			return;
+		}
+		// Non-libretro standalone emulator: flush any paused RAM game before handing off process
+		Minarch_unloadPausedGame(1);
+	}
+#endif
+
+	// NOTE: escapeSingleQuotes() modifies the passed string
+	// so we need to save the path before we call that
 	char act[272];
 	sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_path));
 	system(act);
@@ -1681,10 +1767,16 @@ static void toggleQuick(Entry* self)
 		PWR_sleep();
 	}
 	else if(!strcmp(self->name, "Reboot")) {
+#ifdef BRICKED_EMBEDDED_MINARCH
+		Minarch_unloadPausedGame(1);
+#endif
 		cleanupImageLoaderPool();  // Stop worker threads before SDL cleanup
 		PWR_powerOff(1);
 	}
 	else if(!strcmp(self->name, "Poweroff")) {
+#ifdef BRICKED_EMBEDDED_MINARCH
+		Minarch_unloadPausedGame(1);
+#endif
 		cleanupImageLoaderPool();  // Stop worker threads before SDL cleanup
 		PWR_powerOff(0);
 	}
@@ -3132,6 +3224,11 @@ static void runBrickedScraper(void) {
 
 
 int main (int argc, char *argv[]) {
+	// Keep malloc arenas & thread stacks out of dynarec JIT range (required for gpsp in unified process)
+#ifdef __GLIBC__
+	mallopt(M_ARENA_MAX, 2);
+#endif
+	SDL_SetHint(SDL_HINT_THREAD_STACK_SIZE, "1048576");
 	// LOG_info("time from launch to:\n");
 	// unsigned long main_begin = SDL_GetTicks();
 	// unsigned long first_draw = 0;
@@ -3431,13 +3528,14 @@ int main (int argc, char *argv[]) {
 			}
 			if (PAD_isPressed(BTN_MENU) && !bricked_menu_hold_fired && bricked_suspended_rom[0] && exists(bricked_suspended_rom)) {
 				if (now - bricked_menu_press_ms >= BRICKED_MENU_HOLD_MS) {
-					// BrickedUI: Long-press MENU zooms pinned PAUSED game back to full screen and resumes
+					// BrickedUI: Long-press MENU resumes pinned PAUSED game (instant in-RAM if live!)
 					bricked_menu_hold_fired = 1;
-					if (bricked_suspended_surf) {
-						BrickedUI_playShrinkAnim(screen, bricked_suspended_surf, bricked_view_mode, 1);
-					}
+					int in_ram = 0;
+#ifdef BRICKED_EMBEDDED_MINARCH
+					in_ram = (Minarch_hasPausedGame() && exactMatch((char*)Minarch_getPausedRomPath(), bricked_suspended_rom));
+#endif
 					readyResumePath(bricked_suspended_rom, ENTRY_ROM);
-					should_resume = can_resume;
+					should_resume = in_ram ? 0 : can_resume;
 					startgame = 1;
 					openRom(bricked_suspended_rom, NULL);
 					dirty = 1;
@@ -3743,11 +3841,17 @@ int main (int argc, char *argv[]) {
 							}
 							else if (bricked_cfg.idx == 8 && is_a) {
 								BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
+#ifdef BRICKED_EMBEDDED_MINARCH
+								Minarch_unloadPausedGame(1);
+#endif
 								cleanupImageLoaderPool();
 								PWR_powerOff(1);
 							}
 							else if (bricked_cfg.idx == 9 && is_a) {
 								BrickedUI_playSFX(BRICKED_SFX_QUIT);
+#ifdef BRICKED_EMBEDDED_MINARCH
+								Minarch_unloadPausedGame(1);
+#endif
 								cleanupImageLoaderPool();
 								PWR_powerOff(0);
 							}
@@ -4119,12 +4223,18 @@ int main (int argc, char *argv[]) {
 				}
 				else if (total>0 && entry && PAD_justPressed(BTN_A)) {
 					if (entry->type == ENTRY_ROM) {
-						char ap[512] = {0}, pc[512];
-						strncpy(pc, entry->path, sizeof(pc) - 1); pc[sizeof(pc) - 1] = '\0';
-						char* sl = strrchr(pc, '/');
-						if (sl) { *sl = '\0'; char st[256]; strncpy(st, sl + 1, sizeof(st) - 1); st[sizeof(st) - 1] = '\0'; char* dt = strrchr(st, '.'); if (dt) *dt = '\0'; snprintf(ap, sizeof(ap), "%s/.media/%s.png", pc, st); }
-						BrickedShelfItem li = { entry->name, entry->path, ap, 0 };
-						BrickedUI_playLaunchAnim(screen, &li, bricked_cart_mode, -1);
+						int in_ram_resume = 0;
+#ifdef BRICKED_EMBEDDED_MINARCH
+						in_ram_resume = (Minarch_hasPausedGame() && exactMatch((char*)Minarch_getPausedRomPath(), entry->path));
+#endif
+						if (!in_ram_resume) {
+							char ap[512] = {0}, pc[512];
+							strncpy(pc, entry->path, sizeof(pc) - 1); pc[sizeof(pc) - 1] = '\0';
+							char* sl = strrchr(pc, '/');
+							if (sl) { *sl = '\0'; char st[256]; strncpy(st, sl + 1, sizeof(st) - 1); st[sizeof(st) - 1] = '\0'; char* dt = strrchr(st, '.'); if (dt) *dt = '\0'; snprintf(ap, sizeof(ap), "%s/.media/%s.png", pc, st); }
+							BrickedShelfItem li = { entry->name, entry->path, ap, 0 };
+							BrickedUI_playLaunchAnim(screen, &li, bricked_cart_mode, -1);
+						}
 					} else if (entry->type == ENTRY_DIR) {
 						BrickedUI_playSFX(BRICKED_SFX_TAB);
 					} else {
@@ -4566,9 +4676,13 @@ int main (int argc, char *argv[]) {
 					bricked_cfg.bt_connected = PLAT_btIsConnected();
 				}
 				BrickedUI_setHud(show_setting, GetBrightness(), GetVolume());
+				SDL_Surface* paused_surf = bricked_suspended_surf;
+#ifdef BRICKED_EMBEDDED_MINARCH
+				if (Minarch_getPausedScreenshot()) paused_surf = Minarch_getPausedScreenshot();
+#endif
 				BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
 				                     bricked_cached_items, total, top->selected,
-				                     bricked_cart_mode, bricked_suspended_surf,
+				                     bricked_cart_mode, paused_surf,
 				                     bricked_slots_open, slot_emu, slot_rf, bricked_slot_idx, &bricked_cfg, bricked_bat_pct);
 				BrickedUI_syncLED(0x22A062, bricked_suspended_rom[0] != '\0', bricked_bat_pct);
 				bricked_just_shrunk = 0;
@@ -4820,6 +4934,9 @@ int main (int argc, char *argv[]) {
 		}
 	}
 
+#ifdef BRICKED_EMBEDDED_MINARCH
+	Minarch_unloadPausedGame(1);
+#endif
 	free(bricked_cached_items); bricked_cached_items = NULL;
 	free(bricked_cached_art);   bricked_cached_art = NULL;
 	BrickedUI_quit();

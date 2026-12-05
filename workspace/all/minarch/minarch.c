@@ -132,6 +132,8 @@ void hdmimon(void) {
 #define PWR_UPDATE_FREQ 5
 #define PWR_UPDATE_FREQ_INGAME 20
 
+#ifndef BRICKED_EMBEDDED_MINARCH
+
 int main(int argc , char* argv[]) {
 	//static char asoundpath[MAX_PATH];
 	//sprintf(asoundpath, "%s/.asoundrc", getenv("HOME"));
@@ -420,3 +422,379 @@ finish:
 	Menu_waitScreenshot();
 	return EXIT_SUCCESS;
 }
+
+#else // BRICKED_EMBEDDED_MINARCH — Unified Single-Process + Pause-in-RAM Quick Resume
+
+#include "ma_embedded.h"
+
+static int minarch_subsys_inited = 0;
+static int minarch_paused_in_ram = 0;
+static char minarch_paused_rom[MAX_PATH] = {0};
+static char minarch_paused_core[MAX_PATH] = {0};
+static SDL_Surface* minarch_paused_shot = NULL;
+
+int Minarch_hasPausedGame(void) {
+	return minarch_paused_in_ram;
+}
+
+const char* Minarch_getPausedRomPath(void) {
+	return minarch_paused_in_ram ? minarch_paused_rom : "";
+}
+
+SDL_Surface* Minarch_getPausedScreenshot(void) {
+	return minarch_paused_shot;
+}
+
+void Minarch_unloadPausedGame(int save_state_first) {
+	if (!minarch_paused_in_ram) return;
+	if (save_state_first && core.initialized) {
+		SRAM_write();
+		RTC_write();
+	}
+	Perf_setCPUMonitorEnabled(0);
+	Video_cleanup();
+	PLAT_clearTurbo();
+	Menu_quit();
+	RA_unloadGame();
+	RA_quit();
+	Notification_quit();
+	Game_close();
+	Rewind_free();
+	Core_unload();
+	Core_quit();
+	Core_close();
+	Config_quit();
+	Special_quit();
+	Input_reset();
+	SND_removeDeviceWatcher();
+	SND_quit();
+	Menu_waitScreenshot();
+
+	rewind_init_ready = 0;
+	minarch_paused_in_ram = 0;
+	minarch_paused_rom[0] = '\0';
+	minarch_paused_core[0] = '\0';
+	if (minarch_paused_shot) {
+		SDL_FreeSurface(minarch_paused_shot);
+		minarch_paused_shot = NULL;
+	}
+}
+
+static void minarchRestoreHomeDisplay(SDL_Surface** shared_screen, const char* tag_for_overlay) {
+	PLAT_clearNotificationSurface();
+	GFX_clearLayers(LAYER_ALL);
+	GFX_clearShaders();
+	GFX_setOverlay("None", (tag_for_overlay && tag_for_overlay[0]) ? tag_for_overlay : "GBA");
+	GFX_setOffsetX(64);
+	GFX_setOffsetY(64);
+	GFX_setEffect(EFFECT_NONE);
+	if (screen->w != DEVICE_WIDTH || screen->h != DEVICE_HEIGHT) {
+		screen = GFX_resize(DEVICE_WIDTH, DEVICE_HEIGHT, DEVICE_PITCH);
+	}
+	GFX_setMode(MODE_MAIN);
+	GFX_setVsync(VSYNC_STRICT);
+	PWR_enableAutosleep();
+	PWR_updateFrequency(5, 1);
+	PWR_setCPUSpeed(CPU_SPEED_AUTO);
+	BrickedUI_invalidateBezel();
+	BrickedUI_forceSyncLED();
+	PAD_reset();
+	*shared_screen = screen;
+}
+
+int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, const char* rom_path, const char* tag_name, int resume_slot) {
+	if (!shared_screen || !*shared_screen || !core_path || !rom_path || !tag_name) return 0;
+
+	screen = *shared_screen;
+	DEVICE_WIDTH = screen->w;
+	DEVICE_HEIGHT = screen->h;
+	DEVICE_PITCH = screen->pitch;
+
+	int is_ram_resume = (minarch_paused_in_ram &&
+	                     exactMatch(minarch_paused_rom, (char*)rom_path) &&
+	                     exactMatch(minarch_paused_core, (char*)core_path));
+
+	quit = 0;
+	bricked_shrink_exit = 0;
+	show_menu = 0;
+	fast_forward = 0;
+	ff_toggled = 0;
+	ff_hold_active = 0;
+	ff_paused_by_rewind_hold = 0;
+	rewinding = 0;
+	rewind_pressed = 0;
+	rewind_toggle = 0;
+
+	if (is_ram_resume) {
+		LOG_info("BrickedUI Option 3: Instant In-RAM Quick Resume -> %s\n", rom_path);
+		minarch_paused_in_ram = 0;
+
+		if (resume_slot >= 0) {
+			putInt(RESUME_SLOT_PATH, resume_slot);
+			State_resume();
+			Rewind_on_state_change();
+		}
+
+		GFX_setMode(MODE_MENU);
+		GFX_clearAll();
+		GFX_clearLayers(LAYER_ALL);
+
+		// Re-apply global Display settings (Scale / Bezel / LCD preset) in case changed on Home
+		initShaders();
+		applyShaderSettings();
+		BrickedDisplay_loadGamePrefs();
+		{
+			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
+			if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
+			else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
+			else cfg_screeny = 64;
+			GFX_setOffsetX(cfg_screenx);
+			GFX_setOffsetY(cfg_screeny);
+		}
+		renderer.dst_p = 0;
+		Video_resetFade(1); // 1-frame instant resume, zero fade delay
+
+		SND_overrideMute(1);
+		SND_init(core.sample_rate, core.fps);
+		SND_registerDeviceWatcher(Audio_onSinkChanged);
+		SND_overrideMute(0);
+		SetVolume(GetVolume());
+
+		PWR_disableAutosleep();
+		PWR_updateFrequency(PWR_UPDATE_FREQ_INGAME, 0);
+		setOverclock(overclock);
+		PAD_reset();
+	} else {
+		// Unload any previously paused game in RAM cleanly before loading a new one
+		if (minarch_paused_in_ram) {
+			Minarch_unloadPausedGame(1);
+		}
+
+		PWR_setCPUSpeed(CPU_SPEED_PERFORMANCE);
+		PWR_pinToCores(CPU_CORE_PERFORMANCE);
+
+		if (!minarch_subsys_inited) {
+			GFX_initShaders();
+			PLAT_initNotificationTexture();
+			MSG_init();
+			IMG_Init(IMG_INIT_PNG);
+			minarch_subsys_inited = 1;
+		}
+
+		// Ensure per-system Bios/Saves/Cheats folders exist (replaces launch.sh mkdirs)
+		{
+			char dpath[MAX_PATH];
+			snprintf(dpath, sizeof(dpath), SDCARD_PATH "/Bios/%s", tag_name); mkdir(dpath, 0755);
+			snprintf(dpath, sizeof(dpath), SDCARD_PATH "/Saves/%s", tag_name); mkdir(dpath, 0755);
+			snprintf(dpath, sizeof(dpath), SDCARD_PATH "/Cheats/%s", tag_name); mkdir(dpath, 0755);
+		}
+
+		GFX_setMode(MODE_MENU);
+		rewind_init_ready = 0;
+
+		Core_open(core_path, tag_name);
+		if (!core.handle) {
+			minarchRestoreHomeDisplay(shared_screen, tag_name);
+			return 0;
+		}
+
+		Game_open((char*)rom_path);
+		if (!game.is_open) {
+			Core_close();
+			minarchRestoreHomeDisplay(shared_screen, tag_name);
+			return 0;
+		}
+
+		simple_mode = exists(SIMPLE_MODE_PATH);
+
+		Config_load();
+		Config_init();
+		Config_readOptions();
+
+		Core_init();
+		RA_setMemoryAccessors(core.get_memory_data, core.get_memory_size);
+		RA_init();
+
+		Menu_setCoreVersionDesc(core.version);
+		Core_load();
+
+		Input_init(NULL);
+		Config_readOptions();
+		Config_readControls();
+
+		SND_overrideMute(1);
+		SND_init(core.sample_rate, core.fps);
+		SND_registerDeviceWatcher(Audio_onSinkChanged);
+		SND_overrideMute(0);
+		SetVolume(GetVolume());
+
+		Menu_init();
+		Notification_init();
+		{
+			char* rom_path_for_ra = game.tmp_path[0] ? game.tmp_path : game.path;
+			RA_loadGame(rom_path_for_ra, game.data, game.size, core.tag);
+		}
+
+		if (resume_slot >= 0) {
+			putInt(RESUME_SLOT_PATH, resume_slot);
+		}
+		State_resume();
+		Menu_initState();
+
+		PWR_disableAutosleep();
+		PWR_updateFrequency(PWR_UPDATE_FREQ_INGAME, 0);
+
+		GFX_clearAll();
+		GFX_clearLayers(LAYER_ALL);
+		GFX_clear(screen);
+
+		Special_init();
+		chooseSyncRef();
+
+		initShaders();
+		Config_readOptions();
+		applyShaderSettings();
+		BrickedDisplay_loadGamePrefs();
+		{
+			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
+			if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
+			else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
+			else cfg_screeny = 64;
+			GFX_setOffsetX(cfg_screenx);
+			GFX_setOffsetY(cfg_screeny);
+		}
+		Video_resetFade(0);
+
+		int rewind_initialized = Rewind_init(core.serialize_size ? core.serialize_size() : 0);
+		rewind_init_ready = 1;
+		if (rewind_initialized && core.serialize_size) Rewind_on_state_change();
+		Config_free();
+
+		setOverclock(overclock);
+		PAD_reset();
+	}
+
+	int has_pending_opt_change = 0;
+	uint32_t session_start_ms = SDL_GetTicks();
+	uint32_t last_led_sync_ms = 0;
+
+	while (!quit) {
+		GFX_startFrame();
+		uint32_t now_ms = SDL_GetTicks();
+
+		run_frame();
+		RA_doFrame();
+		Notification_update(now_ms);
+
+		{
+			static int last_volume = -1;
+			static int last_brightness = -1;
+			static int live_hud_mode = 0;
+			static uint32_t live_hud_until = 0;
+
+			int cur_volume = GetVolume();
+			int cur_brightness = GetBrightness();
+
+			if (last_volume == -1) {
+				last_volume = cur_volume;
+				last_brightness = cur_brightness;
+			} else {
+				if (cur_brightness != last_brightness) {
+					last_brightness = cur_brightness;
+					live_hud_mode = 1;
+					live_hud_until = now_ms + 1800;
+				}
+				if (cur_volume != last_volume) {
+					last_volume = cur_volume;
+					live_hud_mode = 2;
+					live_hud_until = now_ms + 1800;
+				}
+			}
+			if (live_hud_mode && now_ms >= live_hud_until) live_hud_mode = 0;
+			if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume, fast_forward, max_ff_speed + 1, rewinding)) {
+				Notification_renderToLayer(5);
+			}
+		}
+
+		if (last_led_sync_ms == 0 || now_ms - last_led_sync_ms >= 500) {
+			last_led_sync_ms = now_ms;
+			int is_chg = 0, bat_pct = 100;
+			PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
+			BrickedUI_syncLED(0, 0, bat_pct);
+		}
+
+		if (has_pending_opt_change) {
+			has_pending_opt_change = 0;
+			if (Core_updateAVInfo()) {
+				LOG_info("AV info changed, reset sound system");
+				SND_resetAudio(core.sample_rate, core.fps);
+			}
+			chooseSyncRef();
+		}
+
+		if (show_menu) {
+			PWR_updateFrequency(PWR_UPDATE_FREQ, 1);
+			Menu_loop();
+			RA_idle();
+			PWR_updateFrequency(PWR_UPDATE_FREQ_INGAME, 0);
+			has_pending_opt_change = config.core.changed;
+			chooseSyncRef();
+		}
+
+		Audio_checkAndResetIfNeeded();
+		hdmimon();
+	}
+
+	{
+		uint32_t elapsed_s = (SDL_GetTicks() - session_start_ms) / 1000;
+		if (elapsed_s > 0) BrickedUI_addPlaytime(game.path, elapsed_s);
+	}
+
+	if (bricked_shrink_exit) {
+		// Pause in RAM -> capture live frame for Home PAUSED dock -> flush SRAM/state safety net
+		int cw = 0, ch = 0;
+		unsigned char* pixels = GFX_GL_screenCapture(&cw, &ch);
+		if (minarch_paused_shot) {
+			SDL_FreeSurface(minarch_paused_shot);
+			minarch_paused_shot = NULL;
+		}
+		if (pixels && cw > 0 && ch > 0) {
+			SDL_Surface* rawSurface = SDL_CreateRGBSurfaceWithFormatFrom(
+				pixels, cw, ch, 32, cw * 4, SDL_PIXELFORMAT_ABGR8888
+			);
+			if (rawSurface) {
+				minarch_paused_shot = SDL_ConvertSurfaceFormat(rawSurface, screen->format->format, 0);
+				SDL_FreeSurface(rawSurface);
+			}
+			free(pixels);
+		}
+
+		SND_overrideMute(1);
+		SND_removeDeviceWatcher();
+		SND_quit();
+
+		SRAM_write();
+		RTC_write();
+		newScreenshot = 1;
+		Menu_saveState();
+		putFile(BRICKED_SUSPENDED_PATH, game.path + strlen(SDCARD_PATH));
+
+		minarch_paused_in_ram = 1;
+		snprintf(minarch_paused_rom, sizeof(minarch_paused_rom), "%s", rom_path);
+		snprintf(minarch_paused_core, sizeof(minarch_paused_core), "%s", core_path);
+
+		minarchRestoreHomeDisplay(shared_screen, core.tag);
+		return 1; // Paused live in RAM
+	}
+
+	// Full Quit: tear down core & ROM cleanly without tearing down EGL/SDL/PWR
+	char last_tag[16] = {0};
+	snprintf(last_tag, sizeof(last_tag), "%s", core.tag);
+	minarch_paused_in_ram = 1;
+	Minarch_unloadPausedGame(0);
+	unlink(BRICKED_SUSPENDED_PATH);
+	minarchRestoreHomeDisplay(shared_screen, last_tag);
+	return 0;
+}
+
+#endif // BRICKED_EMBEDDED_MINARCH

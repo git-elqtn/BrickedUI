@@ -164,7 +164,7 @@ static struct {
 		[ITEM_SAVE] = "Save State",
 		[ITEM_LOAD] = "Load State",
 		[ITEM_OPTS] = "Options",
-		[ITEM_SHRINK] = "Shrink to Home",
+		[ITEM_SHRINK] = "Pause to Home",
 		[ITEM_QUIT] = "Quit Game",
 	}
 };
@@ -182,7 +182,9 @@ void Menu_init(void) {
 	sprintf(menu.minui_dir, SHARED_USERDATA_PATH "/.minui/%s", emu_name);
 	mkdir(menu.minui_dir, 0755);
 
+#ifndef BRICKED_EMBEDDED_MINARCH
 	BrickedUI_init();
+#endif
 	// always sanitized/outer name, to keep main UI from having to inspect archives
 	sprintf(menu.slot_path, "%s/%s.txt", menu.minui_dir, game.name);
 	
@@ -223,8 +225,19 @@ void Menu_init(void) {
 	}
 }
 void Menu_quit(void) {
+#ifndef BRICKED_EMBEDDED_MINARCH
 	BrickedUI_quit();
-	SDL_FreeSurface(menu.overlay);
+#endif
+	for (int i = 0; i < menu.total_discs; i++) {
+		free(menu.disc_paths[i]);
+		menu.disc_paths[i] = NULL;
+	}
+	menu.total_discs = 0;
+	menu.disc = -1;
+	if (menu.overlay) {
+		SDL_FreeSurface(menu.overlay);
+		menu.overlay = NULL;
+	}
 }
 void Menu_beforeSleep() {
 	SRAM_write();

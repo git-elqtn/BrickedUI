@@ -735,6 +735,12 @@ static void drawDebugHud(const void* data, unsigned width, unsigned height, size
 	}
 }
 
+static int video_fade_counter = 0;
+
+void Video_resetFade(int skip_fade) {
+	video_fade_counter = skip_fade ? 9 : 0;
+}
+
 static void video_refresh_callback_main(const void *data, unsigned width, unsigned height, size_t pitch) {
 	// return;
 
@@ -775,10 +781,9 @@ static void video_refresh_callback_main(const void *data, unsigned width, unsign
 	// debug
 	drawDebugHud(data, width, height, pitch, fmt);
 	
-	static int frame_counter = 0;
 	const int max_frames = 8; 
-	if(frame_counter<9) {
-		applyFadeIn((uint32_t **) &data, pitch, width, height, &frame_counter, max_frames);
+	if(video_fade_counter<9) {
+		applyFadeIn((uint32_t **) &data, pitch, width, height, &video_fade_counter, max_frames);
 	}
 
 	renderer.src = (void*)data;
@@ -993,4 +998,7 @@ void Video_cleanup(void) {
 		free(rgbaData);
 		rgbaData = NULL;
 	}
+	rgbaDataSize = 0;
+	lastframe = NULL;
+	memset(&renderer, 0, sizeof(renderer));
 }
