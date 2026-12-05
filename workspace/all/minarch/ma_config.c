@@ -432,7 +432,7 @@ void Config_quit(void) {
 	for (int i=0; core_button_mapping[i].name; i++) {
 		free(core_button_mapping[i].name);
 	}
-	memset(core_button_mapping, 0, sizeof(core_button_mapping));
+	memset(core_button_mapping, 0, sizeof(ButtonMapping) * (RETRO_BUTTON_COUNT + 1));
 	for (int i=0; config.frontend.options[i].key; i++) {
 		config.frontend.options[i].value = config.frontend.options[i].default_value;
 		config.frontend.options[i].lock = 0;
