@@ -761,6 +761,10 @@ void GFX_flip(SDL_Surface *screen)
 		double frame_ms = elapsed_time_s * 1000.0;
 		//LOG_info("GFX_flip: Frame time before flip: %.2f ms\n", frame_ms);
 	}
+	if (Autopilot_pendingShot() && screen) {
+		SDL_Surface* c = SDL_ConvertSurfaceFormat(screen, SDL_PIXELFORMAT_ABGR8888, 0);
+		if (c) { Autopilot_saveRGBA(c->pixels, c->w, c->h, c->pitch); SDL_FreeSurface(c); }
+	}
 	PLAT_flip(screen, 0);
 
 	perf.fps = current_fps;
@@ -3373,8 +3377,102 @@ void PAD_reset(void)
 	pad.just_released = BTN_NONE;
 	pad.just_repeated = BTN_NONE;
 }
+///////////////////////////////
+// Transition timing log: BRK_timingStart("launch") then BRK_timing("step")
+// writes "[timing] launch/step  +12 ms (total 340 ms)" lines to the log, so
+// slow launches, pauses and exits can be measured on the device.
+static uint32_t brk_t0 = 0, brk_last = 0;
+static char brk_what[32] = "";
+void BRK_timingStart(const char* what) {
+	brk_t0 = brk_last = SDL_GetTicks();
+	snprintf(brk_what, sizeof(brk_what), "%s", what ? what : "");
+	LOG_info("[timing] %s/start\n", brk_what);
+}
+void BRK_timing(const char* step) {
+	uint32_t now = SDL_GetTicks();
+	if (!brk_t0) return;
+	LOG_info("[timing] %s/%-24s +%4u ms (total %4u ms)\n", brk_what, step, now - brk_last, now - brk_t0);
+	brk_last = now;
+}
+
+///////////////////////////////
+// Autopilot (debug only): set BRICKED_AUTOPILOT to a script file to drive the UI
+// without a person at the keys, and BRICKED_SHOT_DIR to where screenshots go.
+// Script lines:  wait <polls> | press <BTN> [hold polls] | shot <name> | burst <name> <frames> | quit
+// "burst" saves every presented frame (name_000.bmp ...), which captures animations
+// that run without polling input.
+// BTN is one of UP DOWN LEFT RIGHT A B X Y L1 R1 SELECT START MENU POWER.
+// Off unless the variable is set, so it costs nothing on the device.
+
+static FILE* ap_file = NULL;
+static int ap_inited = 0;
+static int ap_wait = 0;
+static int ap_release_in = 0;
+static SDL_Scancode ap_held = SDL_SCANCODE_UNKNOWN;
+static char ap_shot[256] = {0};
+static int ap_burst = 0, ap_burst_i = 0;
+
+static SDL_Scancode Autopilot_code(const char* b) {
+	struct { const char* n; int c; } map[] = {
+		{"UP",CODE_UP},{"DOWN",CODE_DOWN},{"LEFT",CODE_LEFT},{"RIGHT",CODE_RIGHT},
+		{"A",CODE_A},{"B",CODE_B},{"X",CODE_X},{"Y",CODE_Y},{"L1",CODE_L1},{"R1",CODE_R1},
+		{"SELECT",CODE_SELECT},{"START",CODE_START},{"MENU",CODE_MENU},{"POWER",CODE_POWER},
+	};
+	for (size_t i = 0; i < sizeof(map)/sizeof(map[0]); i++)
+		if (!strcmp(map[i].n, b) && map[i].c != CODE_NA) return (SDL_Scancode)map[i].c;
+	return SDL_SCANCODE_UNKNOWN;
+}
+static void Autopilot_key(SDL_Scancode c, int down) {
+	SDL_Event e; memset(&e, 0, sizeof(e));
+	e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+	e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+	e.key.keysym.scancode = c;
+	SDL_PushEvent(&e);
+}
+static void Autopilot_tick(void) {
+	if (!ap_inited) {
+		ap_inited = 1;
+		const char* path = getenv("BRICKED_AUTOPILOT");
+		if (path && path[0]) ap_file = fopen(path, "r");
+	}
+	if (!ap_file) return;
+	if (ap_release_in > 0 && --ap_release_in == 0) { Autopilot_key(ap_held, 0); ap_held = SDL_SCANCODE_UNKNOWN; }
+	if (ap_wait > 0) { ap_wait--; return; }
+	if ((ap_shot[0] && ap_burst <= 0) || ap_held != SDL_SCANCODE_UNKNOWN) return; // a burst keeps recording while the script goes on
+	char line[256];
+	while (fgets(line, sizeof(line), ap_file)) {
+		char cmd[32] = {0}, arg[200] = {0}; int n = 0;
+		int got = sscanf(line, "%31s %199s %d", cmd, arg, &n);
+		if (got < 1 || cmd[0] == '#') continue;
+		if (!strcmp(cmd, "wait")) { ap_wait = atoi(arg); return; }
+		if (!strcmp(cmd, "press")) {
+			SDL_Scancode c = Autopilot_code(arg);
+			if (c == SDL_SCANCODE_UNKNOWN) { LOG_warn("autopilot: unknown button %s\n", arg); continue; }
+			Autopilot_key(c, 1); ap_held = c; ap_release_in = got >= 3 && n > 0 ? n : 2;
+			return;
+		}
+		if (!strcmp(cmd, "shot")) { snprintf(ap_shot, sizeof(ap_shot), "%s", arg); ap_burst = 0; return; } // note: replaces a running burst
+		if (!strcmp(cmd, "burst")) { snprintf(ap_shot, sizeof(ap_shot), "%s", arg); ap_burst = got >= 3 && n > 0 ? n : 30; ap_burst_i = 0; return; }
+		if (!strcmp(cmd, "quit")) { SDL_Event q; memset(&q, 0, sizeof(q)); q.type = SDL_QUIT; SDL_PushEvent(&q); exit(0); }
+	}
+	fclose(ap_file); ap_file = NULL;
+}
+const char* Autopilot_pendingShot(void) { return ap_shot[0] ? ap_shot : NULL; }
+void Autopilot_saveRGBA(const unsigned char* rgba, int w, int h, int pitch) {
+	if (!ap_shot[0]) return;
+	const char* dir = getenv("BRICKED_SHOT_DIR");
+	char path[512];
+	if (ap_burst > 0) snprintf(path, sizeof(path), "%s/%s_%03d.bmp", dir && dir[0] ? dir : ".", ap_shot, ap_burst_i++);
+	else snprintf(path, sizeof(path), "%s/%s.bmp", dir && dir[0] ? dir : ".", ap_shot);
+	SDL_Surface* s = SDL_CreateRGBSurfaceWithFormatFrom((void*)rgba, w, h, 32, pitch, SDL_PIXELFORMAT_ABGR8888);
+	if (s) { SDL_SaveBMP(s, path); SDL_FreeSurface(s); LOG_info("autopilot: saved %s\n", path); }
+	if (ap_burst > 0 && --ap_burst > 0) return;
+	ap_shot[0] = '\0';
+}
+
 FALLBACK_IMPLEMENTATION void PLAT_pollInput(void)
 {
+	Autopilot_tick();
 	// reset transient state
 	pad.just_pressed = BTN_NONE;
 	pad.just_released = BTN_NONE;
@@ -4134,21 +4232,20 @@ int PWR_ignoreSettingInput(int btn, int show_setting)
 	return show_setting && (btn == BTN_MOD_PLUS || btn == BTN_MOD_MINUS);
 }
 
-extern void BrickedUI_renderPowerModal(SDL_Surface* target, int selected) __attribute__((weak));
-extern void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct) __attribute__((weak));
-extern void BrickedUI_forceSyncLED(void) __attribute__((weak));
-extern void BrickedUI_invalidateBezel(void) __attribute__((weak));
+// Filled in by the BrickedUI frontend when it is linked in (see brickedui_theme.c).
+// Plain function pointers instead of weak symbols so every tool links on Linux and macOS.
+BrickedPlatformHooks bricked_hooks = {0};
 
 static int PWR_showPowerModal(void)
 {
-	if (!BrickedUI_renderPowerModal || !gfx.screen) return 2; // fallback: Shutdown
+	if (!bricked_hooks.renderPowerModal || !gfx.screen) return 2; // fallback: Shutdown
 	int sel = 0; // 0=Sleep, 1=Restart, 2=Shutdown
 	int mdirty = 1;
 	int choice = -1;
 	PAD_reset();
 	PLAT_clearNotificationSurface();
 	PLAT_clearLayers(0);
-	if (BrickedUI_invalidateBezel) BrickedUI_invalidateBezel();
+	if (bricked_hooks.invalidateBezel) bricked_hooks.invalidateBezel();
 	while (1)
 	{
 		GFX_startFrame();
@@ -4159,7 +4256,7 @@ static int PWR_showPowerModal(void)
 		else if (PAD_justPressed(BTN_B)) { choice = -1; break; }
 		if (mdirty)
 		{
-			BrickedUI_renderPowerModal(gfx.screen, sel);
+			bricked_hooks.renderPowerModal(gfx.screen, sel);
 			GFX_flip(gfx.screen);
 			mdirty = 0;
 		}
@@ -4171,7 +4268,7 @@ static int PWR_showPowerModal(void)
 	SDL_PumpEvents();
 	SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
 	PAD_reset();
-	if (BrickedUI_invalidateBezel) BrickedUI_invalidateBezel();
+	if (bricked_hooks.invalidateBezel) bricked_hooks.invalidateBezel();
 	return choice;
 }
 
@@ -4216,8 +4313,15 @@ void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PW
 		PWR_powerOff(0);
 	}
 
-	// 2.5-second Power button hold opens themed Sleep / Restart / Shutdown modal
-	if (power_pressed_at && PAD_isPressed(BTN_POWER) && (now - power_pressed_at >= 2500))
+	// Start the hold timer whenever the button is down, not only on the frame it
+	// went down: that edge can be consumed by a loop that does not call
+	// PWR_update (animations, sub-menus), and then the power menu never opened
+	// no matter how long the button was held.
+	if (PAD_isPressed(BTN_POWER) && !power_pressed_at && (now - pwr.resume_tick >= 1000))
+		power_pressed_at = now;
+
+	// 1-second Power button hold opens themed Sleep / Restart / Shutdown modal
+	if (power_pressed_at && PAD_isPressed(BTN_POWER) && (now - power_pressed_at >= 1000))
 	{
 		power_pressed_at = 0;
 		int choice = PWR_showPowerModal();
@@ -4274,6 +4378,10 @@ void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PW
 		power_pressed_at = 0;
 		dirty = 1;
 	}
+
+	// a release we never saw must not leave a stale timestamp behind (the next
+	// press would open the power menu instantly)
+	if (!PAD_isPressed(BTN_POWER)) power_pressed_at = 0;
 
 	int was_dirty = dirty; // dirty list (not including settings/battery)
 
@@ -4355,6 +4463,7 @@ void PWR_disablePowerOff(void)
 }
 void PWR_powerOff(int reboot)
 {
+
 	if (pwr.can_poweroff)
 	{
 
@@ -4390,7 +4499,10 @@ void PWR_powerOff(int reboot)
 
 		PLAT_clearLayers(0);
 		PLAT_clearAll();
-		GFX_blitMessage(font.large, msg, gfx.screen, &(SDL_Rect){0, 0, gfx.screen->w, gfx.screen->h}); //, NULL);
+		if (bricked_hooks.renderStatusMessage && gfx.screen->w == FIXED_WIDTH && gfx.screen->h == FIXED_HEIGHT)
+			bricked_hooks.renderStatusMessage(gfx.screen, msg);
+		else
+			GFX_blitMessage(font.large, msg, gfx.screen, &(SDL_Rect){0, 0, gfx.screen->w, gfx.screen->h}); //, NULL);
 		GFX_flip(gfx.screen);
 
 		system("killall -TERM keymon.elf");
@@ -4414,7 +4526,7 @@ static void PWR_enterSleep(void)
 	SND_pauseAudio(true);
 #endif
 	// Under BrickedUI, turn LEDs cleanly off during sleep so disabled zones never light up
-	LEDS_pushProfileOverride(BrickedUI_syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
+	LEDS_pushProfileOverride(bricked_hooks.syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
 	if (GetHDMI())
 	{
 		PLAT_clearVideo(gfx.screen);
@@ -4441,8 +4553,8 @@ static void PWR_enterSleep(void)
 static void PWR_exitSleep(void)
 {
 	pwr.resume_tick = SDL_GetTicks();
-	LEDS_popProfileOverride(BrickedUI_syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
-	if (BrickedUI_forceSyncLED) BrickedUI_forceSyncLED();
+	LEDS_popProfileOverride(bricked_hooks.syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
+	if (bricked_hooks.forceSyncLED) bricked_hooks.forceSyncLED();
 
 	PWR_updateFrequency(-1, true);
 
@@ -4726,7 +4838,7 @@ void LEDS_applyRules()
 	// manual rules to be set on demand: LIGHT_PROFILE_SLEEP, LIGHT_PROFILE_AMBIENT
 	else {
 		int ov = LEDS_getProfileOverride();
-		if (BrickedUI_syncLED && ov == LIGHT_PROFILE_DEFAULT) return;
+		if (bricked_hooks.syncLED && ov == LIGHT_PROFILE_DEFAULT) return;
 		LEDS_setProfile(ov);
 	}
 }

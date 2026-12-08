@@ -1042,7 +1042,7 @@ static Array* getBacklogBeaten(void) {
 
 static void populateBrickedTools(BrickedSettingsState* cfg) {
 	cfg->tool_count = 0;
-	// Built-in BrickedUI Tools: Search, Surprise Me, Scan & Scrape, OTA Update
+	// Built-in BrickedUI Tools: Search, Surprise Me, Scan & Scrape (updates are installed manually)
 	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Search Library");
 	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_SEARCH__");
 	cfg->tool_count++;
@@ -1051,9 +1051,6 @@ static void populateBrickedTools(BrickedSettingsState* cfg) {
 	cfg->tool_count++;
 	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Scan & Scrape");
 	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_SCRAPER__");
-	cfg->tool_count++;
-	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Check for Update");
-	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_OTA__");
 	cfg->tool_count++;
 
 	char tools_dir[256];
@@ -1286,13 +1283,23 @@ static int replaceString(char *line, const char *search, const char *replace) {
    count += replaceString(sp + rLen, search, replace);
    return count;
 }
-static char* escapeSingleQuotes(char* str) {
-	// why not call replaceString directly?
-	// call points require the modified string be returned
-	// but replaceString is recursive and depends on its
-	// own return value (but does it need to?)
-	replaceString(str, "'", "'\\''");
-	return str;
+// Escapes ' for use inside a single-quoted shell argument, writing to `out`
+// (never past out_sz). The old in-place version grew strings inside fixed
+// 256-byte buffers and could overflow on names containing apostrophes.
+static const char* shellEscape(const char* in, char* out, size_t out_sz) {
+	size_t j = 0;
+	if (!out_sz) return out;
+	for (; in && *in; in++) {
+		if (*in == '\'') {
+			if (j + 4 >= out_sz) break;
+			memcpy(out + j, "'\\''", 4); j += 4;
+		} else {
+			if (j + 1 >= out_sz) break;
+			out[j++] = *in;
+		}
+	}
+	out[j] = '\0';
+	return out;
 }
 
 ///////////////////////////////////////
@@ -1376,13 +1383,12 @@ static int autoResume(void) {
 
 	// putFile(LAST_PATH, FAUX_RECENT_PATH); // saveLast() will crash here because top is NULL
 
-	char act[272];
-	sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_path));
+	char rom_q[1024], emu_q[1024], act[1100], cmd[2100];
+	shellEscape(sd_path, rom_q, sizeof(rom_q));
+	shellEscape(emu_path, emu_q, sizeof(emu_q));
+	snprintf(act, sizeof(act), "gametimectl.elf start '%s' >/dev/null 2>&1 &", rom_q);
 	system(act);
-
-	char cmd[256];
-	// dont escape sd_path again because it was already escaped for gametimectl and function modifies input str aswell
-	sprintf(cmd, "'%s' '%s'", escapeSingleQuotes(emu_path), sd_path);
+	snprintf(cmd, sizeof(cmd), "'%s' '%s'", emu_q, rom_q);
 	putInt(RESUME_SLOT_PATH, AUTO_RESUME_SLOT);
 	queueNext(cmd);
 	return 1;
@@ -1395,8 +1401,8 @@ static void openPak(char* path) {
 	BrickedUI_audioQuit();
 	saveLast(path);
 
-	char cmd[256];
-	sprintf(cmd, "'%s/launch.sh'", escapeSingleQuotes(path));
+	char path_q[1024], cmd[1100];
+	snprintf(cmd, sizeof(cmd), "'%s/launch.sh'", shellEscape(path, path_q, sizeof(path_q)));
 	queueNext(cmd);
 }
 
@@ -1428,31 +1434,73 @@ static int runFnAction(int index) {
 		saveLast(entry->path);
 	}
 
-	char cmd[256];
-	// NOTE: escapeSingleQuotes() modifies pak_path in place
-	snprintf(cmd, sizeof(cmd), "'%s/launch.sh'", escapeSingleQuotes(pak_path));
+	char pak_q[1024], cmd[1100];
+	snprintf(cmd, sizeof(cmd), "'%s/launch.sh'", shellEscape(pak_path, pak_q, sizeof(pak_q)));
 	queueNext(cmd);
 	return 1;
 }
+static int bricked_log_home_frame = 0; // timing log: report the first home frame after a game
 #ifdef BRICKED_EMBEDDED_MINARCH
+// Any *.sh in a hooks folder means the user expects launch hooks to run.
+static int brickedHasLaunchHooks(void) {
+	const char* hooks = getenv("HOOKS_PATH");
+	if (!hooks || !hooks[0]) return 0;
+	const char* sub[2] = { "pre-launch.d", "post-launch.d" };
+	for (int i = 0; i < 2; i++) {
+		char dir[512];
+		snprintf(dir, sizeof(dir), "%s/%s", hooks, sub[i]);
+		DIR* dh = opendir(dir);
+		if (!dh) continue;
+		struct dirent* de;
+		int found = 0;
+		while ((de = readdir(dh))) {
+			size_t n = strlen(de->d_name);
+			if (n > 3 && !strcmp(de->d_name + n - 3, ".sh")) { found = 1; break; }
+		}
+		closedir(dh);
+		if (found) return 1;
+	}
+	return 0;
+}
+
+// Returns 1 and the core path only when the emulator pak's launch.sh is the
+// standard minarch template, so starting the core in-process does exactly what
+// the script would. Anything custom (extra commands, env setup, functions, a
+// different binary) or installed launch hooks fall back to running launch.sh.
 static int brickedResolveLibretroCore(const char* emu_launch_sh, char* core_out, size_t core_sz) {
+	if (brickedHasLaunchHooks()) return 0;
 	FILE* f = fopen(emu_launch_sh, "r");
 	if (!f) return 0;
 	int uses_minarch = 0;
+	int custom = 0;
 	char emu_exe[128] = {0};
 	char line[512];
 	while (fgets(line, sizeof(line), f)) {
-		if (strstr(line, "minarch.elf")) uses_minarch = 1;
-		if (strncmp(line, "EMU_EXE=", 8) == 0) {
-			const char* v = line + 8;
+		char* t = line;
+		while (*t == ' ' || *t == '\t') t++;
+		size_t n = strlen(t);
+		while (n && (t[n-1] == '\n' || t[n-1] == '\r' || t[n-1] == ' ' || t[n-1] == '\t')) t[--n] = '\0';
+		if (!n || t[0] == '#') continue;
+		if (strstr(t, "minarch.elf")) {
+			// exactly one plain minarch invocation: no chaining, pipes or subshells
+			if (uses_minarch || strstr(t, ";") || strstr(t, "&&") || strstr(t, "||") || strstr(t, "| ") || strstr(t, "`")) custom = 1;
+			uses_minarch = 1;
+			continue;
+		}
+		if (!strncmp(t, "EMU_EXE=", 8)) {
+			const char* v = t + 8;
 			while (*v == '"' || *v == '\'' || *v == ' ') v++;
 			size_t j = 0;
-			while (*v && *v != '"' && *v != '\'' && *v != '\n' && *v != '\r' && *v != ' ' && j + 1 < sizeof(emu_exe)) {
-				emu_exe[j++] = *v++;
-			}
+			while (*v && *v != '"' && *v != '\'' && *v != ' ' && j + 1 < sizeof(emu_exe)) emu_exe[j++] = *v++;
 			emu_exe[j] = '\0';
+			continue;
 		}
+		if (!strncmp(t, "EMU_TAG=", 8) || !strncmp(t, "ROM=", 4) || !strncmp(t, "mkdir -p ", 9) ||
+		    !strncmp(t, "HOME=", 5) || !strcmp(t, "cd \"$HOME\"") || !strcmp(t, "CORES_PATH=$(dirname \"$0\")"))
+			continue;
+		custom = 1; // unrecognised line
 	}
+	if (custom) { fclose(f); LOG_info("BrickedUI: %s is customised, launching it as a separate process\n", emu_launch_sh); return 0; }
 	fclose(f);
 	if (!uses_minarch || !emu_exe[0]) return 0;
 
@@ -1537,7 +1585,6 @@ static void openRom(char* path, char* last) {
 	if (BrickedUI_getStatusTag(sd_path) == BRICKED_STATUS_NONE) {
 		BrickedUI_setStatusTag(sd_path, BRICKED_STATUS_PLAYING);
 	}
-	BrickedUI_audioQuit();
 	addRecent(recent_path, recent_alias); // yiiikes
 	saveLast(last==NULL ? sd_path : last);
 
@@ -1564,17 +1611,24 @@ static void openRom(char* path, char* last) {
 					for (int k = 0; k < 3; k++) { if (exists((char*)cands[k])) { snprintf(core_path, sizeof(core_path), "%s", cands[k]); break; } }
 				}
 			}
-			char sd_esc[256];
-			snprintf(sd_esc, sizeof(sd_esc), "%s", sd_path);
-			char act[272];
-			sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_esc));
+			char sd_q[1024], act[1100];
+			snprintf(act, sizeof(act), "gametimectl.elf start '%s' >/dev/null 2>&1 &", shellEscape(sd_path, sd_q, sizeof(sd_q)));
 			system(act);
 
 			// If resuming the live in-RAM paused game without an explicit Y-drawer slot, pass -1 for instant resume
 			int in_ram_same = (Minarch_hasPausedGame() && exactMatch((char*)Minarch_getPausedRomPath(), sd_path));
 			int pass_slot = in_ram_same ? ((explicit_slot >= 0 && explicit_slot < 8) ? explicit_slot : -1) : ((explicit_slot >= 0) ? explicit_slot : 8);
 
+			BRK_timing("nextui handing off to minarch");
 			int paused_in_ram = Minarch_launchOrResume(&screen, core_path, sd_path, emu_name, pass_slot);
+			BRK_timing("back in nextui");
+			bricked_log_home_frame = 1;
+			// in-game "game switcher" shortcut (MENU+SELECT): open BrickedUI's switcher on return
+			if (exists(GAME_SWITCHER_PERSIST_PATH)) {
+				unlink(GAME_SWITCHER_PERSIST_PATH);
+				bricked_switcher_open = 1;
+				bricked_switcher_idx = 0;
+			}
 			system("gametimectl.elf stop_all >/dev/null 2>&1 &");
 
 			if (paused_in_ram) {
@@ -1599,14 +1653,15 @@ static void openRom(char* path, char* last) {
 	}
 #endif
 
-	// NOTE: escapeSingleQuotes() modifies the passed string
-	// so we need to save the path before we call that
-	char act[272];
-	sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_path));
+	// handing off to another process: let the launch sound finish, then free the device
+	BrickedUI_audioQuitAfterDrain(150);
+
+	char rom_q[1024], emu_q[1024], act[1100], cmd[2100];
+	shellEscape(sd_path, rom_q, sizeof(rom_q));
+	shellEscape(emu_path, emu_q, sizeof(emu_q));
+	snprintf(act, sizeof(act), "gametimectl.elf start '%s' >/dev/null 2>&1 &", rom_q);
 	system(act);
-	char cmd[256];
-	// dont escape sd_path again because it was already escaped for gametimectl and function modifies input str aswell
-	sprintf(cmd, "'%s' '%s'", escapeSingleQuotes(emu_path), sd_path);
+	snprintf(cmd, sizeof(cmd), "'%s' '%s'", emu_q, rom_q);
 	queueNext(cmd);
 }
 
@@ -3274,128 +3329,6 @@ static int brickedStrCaseContains(const char* haystack, const char* needle) {
 	return 0;
 }
 
-static void runBrickedOtaCheck(void) {
-	if (!WIFI_connected()) {
-		BrickedUI_showToast("Connect Wi-Fi first!", 0xCC2830);
-		BrickedUI_playSFX(BRICKED_SFX_BACK);
-		return;
-	}
-	// Optional local OTA script override
-	const char* custom_sh = SHARED_USERDATA_PATH "/.minui/bricked_ota.sh";
-	if (exists((char*)custom_sh)) {
-		char cmd[320];
-		snprintf(cmd, sizeof(cmd), "sh '%s' >/tmp/bricked_ota.log 2>&1", custom_sh);
-		int rc = system(cmd);
-		BrickedUI_showToast(rc == 0 ? "Update staged! Reboot to apply" : "OTA check failed", rc == 0 ? 0x22A062 : 0xCC2830);
-		BrickedUI_haptic(3, 22);
-		return;
-	}
-	// Check for user-configured OTA endpoint or default GitHub Releases endpoint
-	char api_url[256] = {0};
-	const char* url_cfg = SHARED_USERDATA_PATH "/.minui/bricked_ota_url.txt";
-	if (exists((char*)url_cfg)) {
-		getFile((char*)url_cfg, api_url, sizeof(api_url));
-		trimTrailingNewlines(api_url);
-	}
-	if (!api_url[0]) {
-		snprintf(api_url, sizeof(api_url), "%s%s/%s/%s/releases/latest",
-		         "https://", "api.github.com", "repos/git-elqtn", "BrickedUI");
-	}
-	BrickedUI_showToast("Checking for updates...", 0x4A90E2);
-	BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
-	                     bricked_cached_items, bricked_cached_count, top ? top->selected : 0,
-	                     bricked_cart_mode, NULL, 0, NULL, NULL, 0, &bricked_cfg, bricked_bat_pct);
-	GFX_flip(screen);
-
-	int use_curl = (system("command -v curl >/dev/null 2>&1") == 0);
-	const char* rel_json = "/tmp/bricked_rel.json";
-	if (!brickedHttpDownload(api_url, rel_json, 12, use_curl)) {
-		BrickedUI_showToast("No releases or network error", 0xCC2830);
-		BrickedUI_playSFX(BRICKED_SFX_BACK);
-		return;
-	}
-	FILE* f = fopen(rel_json, "rb");
-	if (!f) { BrickedUI_showToast("OTA read failed", 0xCC2830); return; }
-	fseek(f, 0, SEEK_END);
-	long fsz = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	if (fsz <= 0 || fsz > 262144) { fclose(f); unlink(rel_json); BrickedUI_showToast("No release found", 0xCC2830); return; }
-	char* buf = malloc((size_t)fsz + 1);
-	if (!buf) { fclose(f); unlink(rel_json); return; }
-	size_t nr = fread(buf, 1, (size_t)fsz, f);
-	buf[nr] = '\0';
-	fclose(f);
-	unlink(rel_json);
-
-	char tag[64] = {0}, dl_url[512] = {0};
-	char* tp = strstr(buf, "\"tag_name\"");
-	if (tp) {
-		tp = strchr(tp + 10, '"');
-		if (tp) {
-			tp++;
-			size_t j = 0;
-			while (*tp && *tp != '"' && j + 1 < sizeof(tag)) tag[j++] = *tp++;
-			tag[j] = '\0';
-		}
-	}
-	char* up = buf;
-	while ((up = strstr(up, "\"browser_download_url\"")) != NULL) {
-		up = strchr(up + 22, '"');
-		if (!up) break;
-		up++;
-		char cand[512];
-		size_t j = 0;
-		while (*up && *up != '"' && j + 1 < sizeof(cand)) cand[j++] = *up++;
-		cand[j] = '\0';
-		if (strstr(cand, "MinUI.zip") || strstr(cand, "BrickedUI") || strstr(cand, ".zip")) {
-			snprintf(dl_url, sizeof(dl_url), "%s", cand);
-			if (strstr(cand, "MinUI.zip")) break;
-		}
-	}
-	free(buf);
-
-	if (!tag[0] || !dl_url[0]) {
-		BrickedUI_showToast("No OTA zip in latest release", 0xD89818);
-		return;
-	}
-	const char* tag_file = SHARED_USERDATA_PATH "/.minui/bricked_ota_tag.txt";
-	char cur_tag[64] = {0};
-	if (exists((char*)tag_file)) {
-		getFile((char*)tag_file, cur_tag, sizeof(cur_tag));
-		trimTrailingNewlines(cur_tag);
-	}
-	if (cur_tag[0] && strcmp(cur_tag, tag) == 0) {
-		char msg[64];
-		snprintf(msg, sizeof(msg), "Up to date (%s)", tag);
-		BrickedUI_showToast(msg, 0x22A062);
-		BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
-		return;
-	}
-	char dl_msg[64];
-	snprintf(dl_msg, sizeof(dl_msg), "Downloading %s...", tag);
-	BrickedUI_showToast(dl_msg, 0x4A90E2);
-	BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
-	                     bricked_cached_items, bricked_cached_count, top ? top->selected : 0,
-	                     bricked_cart_mode, NULL, 0, NULL, NULL, 0, &bricked_cfg, bricked_bat_pct);
-	GFX_flip(screen);
-
-	const char* tmp_zip = SDCARD_PATH "/.bricked_ota.zip";
-	const char* dst_zip = SDCARD_PATH "/MinUI.zip";
-	if (brickedHttpDownload(dl_url, tmp_zip, 120, use_curl) && exists((char*)tmp_zip)) {
-		rename(tmp_zip, dst_zip);
-		putFile((char*)tag_file, tag);
-		char ok_msg[64];
-		snprintf(ok_msg, sizeof(ok_msg), "Staged %s! Reboot to update", tag);
-		BrickedUI_showToast(ok_msg, 0x22A062);
-		BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
-		BrickedUI_haptic(5, 40);
-	} else {
-		unlink(tmp_zip);
-		BrickedUI_showToast("OTA download failed", 0xCC2830);
-		BrickedUI_playSFX(BRICKED_SFX_BACK);
-	}
-}
-
 typedef struct {
 	char title[256];
 	char path[256];
@@ -3565,9 +3498,11 @@ int main (int argc, char *argv[]) {
 	int currentScreen = SCREEN_GAMELIST;
 
 	if(exists(GAME_SWITCHER_PERSIST_PATH)) {
-		// consider this "consumed", dont bring up the switcher next time we regularly exit a game
+		// consider this "consumed", dont bring up the switcher next time we regularly exit a game.
+		// BrickedUI has its own card-style switcher; never fall back to the stock one.
 		unlink(GAME_SWITCHER_PERSIST_PATH);
-		currentScreen = SCREEN_GAMESWITCHER;
+		bricked_switcher_open = 1;
+		bricked_switcher_idx = 0;
 	}
 	loadBrickedSuspended();
 
@@ -3614,6 +3549,7 @@ int main (int argc, char *argv[]) {
 		unsigned long now = SDL_GetTicks();
 
 		PAD_poll();
+		if (Autopilot_pendingShot()) dirty = 1; // debug autopilot: make sure a frame gets drawn
 
 		int selected = top->selected;
 		int total = top->entries->count;
@@ -4284,9 +4220,6 @@ int main (int argc, char *argv[]) {
 							} else if (strcmp(tp, "__BRICKED_SCRAPER__") == 0) {
 								bricked_cfg.open = 0;
 								runBrickedScraper();
-							} else if (strcmp(tp, "__BRICKED_OTA__") == 0) {
-								bricked_cfg.open = 0;
-								runBrickedOtaCheck();
 							} else {
 								bricked_cfg.open = 0;
 								Entry* pak = Entry_newNamed(bricked_cfg.tool_paths[bricked_cfg.idx], ENTRY_PAK, bricked_cfg.tool_names[bricked_cfg.idx]);
@@ -5123,10 +5056,16 @@ int main (int argc, char *argv[]) {
 					bricked_just_shrunk = 0;
 					bricked_skip_flip = 1;
 				} else if (bricked_just_exited) {
-					BrickedUI_playFadeInHome(screen);
+					SDL_Surface* exit_shot = NULL;
+#ifdef BRICKED_EMBEDDED_MINARCH
+					exit_shot = Minarch_takeExitShot();
+#endif
+					if (exit_shot) { BrickedUI_playExitAnim(screen, exit_shot); SDL_FreeSurface(exit_shot); }
+					else BrickedUI_playFadeInHome(screen);
 					bricked_just_exited = 0;
 					bricked_skip_flip = 1;
 				}
+				if (bricked_log_home_frame) { BRK_timing("home frame drawn"); bricked_log_home_frame = 0; }
 				lastScreen = SCREEN_GAMELIST;
 			}
 

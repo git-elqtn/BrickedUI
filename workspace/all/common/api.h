@@ -994,4 +994,27 @@ void PLAT_bluetoothSetVolume(int vol);
 #define BT_getVolume PLAT_bluetoothVolume
 #define BT_setVolume PLAT_bluetoothSetVolume
 
+// Optional frontend hooks (set by BrickedUI when linked into nextui/minarch)
+typedef struct {
+	void (*renderPowerModal)(SDL_Surface* target, int selected);
+	void (*syncLED)(uint32_t accent_rgb, int has_paused_game, int battery_pct);
+	void (*forceSyncLED)(void);
+	void (*invalidateBezel)(void);
+	void (*renderStatusMessage)(SDL_Surface* target, const char* message); // full-screen themed message, no buttons
+} BrickedPlatformHooks;
+extern BrickedPlatformHooks bricked_hooks;
+
+// Debug autopilot (see api.c). Platforms call these just before presenting a frame.
+const char* Autopilot_pendingShot(void);
+void Autopilot_saveRGBA(const unsigned char* rgba, int w, int h, int pitch);
+
+// Transition timing log (see api.c)
+void BRK_timingStart(const char* what);
+void BRK_timing(const char* step);
+
+// LCD response (ghosting) before the screen shader; rise/fall = share of the
+// change shown per frame (1,1 = off). See generic_video.c.
+void PLAT_setLCDResponse(float rise, float fall);
+#define GFX_setLCDResponse PLAT_setLCDResponse
+
 #endif

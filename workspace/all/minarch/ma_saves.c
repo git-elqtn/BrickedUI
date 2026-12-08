@@ -1,3 +1,4 @@
+#include <sys/stat.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -399,11 +400,30 @@ void State_autosave(void) {
 	State_write();
 	state_slot = last_state_slot;
 }
+// mtime of the state file for `slot`, or 0 if there is none
+static time_t State_slotTime(int slot) {
+	int last_state_slot = state_slot;
+	state_slot = slot;
+	char path[MAX_PATH];
+	State_getPath(path);
+	state_slot = last_state_slot;
+	struct stat st;
+	return stat(path, &st) == 0 ? st.st_mtime : 0;
+}
+
 void State_resume(void) {
 	if (!exists(RESUME_SLOT_PATH)) return;
 
 	int last_state_slot = state_slot;
 	state_slot = getInt(RESUME_SLOT_PATH);
+	// A plain launch resumes the hidden slot 8. If the game was paused to Home
+	// and then left by starting another game, its place was saved to the auto
+	// slot (9) instead; resume from whichever is newer so switching back lands
+	// exactly where it was paused.
+	if (state_slot == 8) {
+		time_t t8 = State_slotTime(8), t9 = State_slotTime(AUTO_RESUME_SLOT);
+		if (t9 > t8) state_slot = AUTO_RESUME_SLOT;
+	}
 	unlink(RESUME_SLOT_PATH);
 	State_read();
 	state_slot = last_state_slot;

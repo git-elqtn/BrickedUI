@@ -132,6 +132,56 @@ void hdmimon(void) {
 #define PWR_UPDATE_FREQ 5
 #define PWR_UPDATE_FREQ_INGAME 20
 
+// GBA bezels leave a fixed top margin for the picture; everything else is centred.
+static void applyScreenOffsets(int set_x) {
+	int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
+	if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
+	else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
+	else cfg_screeny = 64;
+	if (set_x) GFX_setOffsetX(cfg_screenx);
+	GFX_setOffsetY(cfg_screeny);
+}
+
+// Shows the BrickedUI volume/brightness HUD (or regular notifications) on the
+// top layer for 1.8 s after either value changes.
+static void updateLiveHud(uint32_t now_ms) {
+	static int last_volume = -1;
+	static int last_brightness = -1;
+	static int live_hud_mode = 0;
+	static uint32_t live_hud_until = 0;
+
+	int cur_volume = GetVolume();
+	int cur_brightness = GetBrightness();
+	if (last_volume == -1) {
+		last_volume = cur_volume;
+		last_brightness = cur_brightness;
+	} else {
+		if (cur_brightness != last_brightness) {
+			last_brightness = cur_brightness;
+			live_hud_mode = 1;
+			live_hud_until = now_ms + 1800;
+		}
+		if (cur_volume != last_volume) {
+			last_volume = cur_volume;
+			live_hud_mode = 2;
+			live_hud_until = now_ms + 1800;
+		}
+	}
+	if (live_hud_mode && now_ms >= live_hud_until) live_hud_mode = 0;
+	if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume, fast_forward, max_ff_speed + 1, rewinding)) {
+		Notification_renderToLayer(5);
+	}
+}
+
+// Ambient lights / LED cues follow the game's accent colour; refreshed every 500 ms.
+static void syncGameLEDs(uint32_t now_ms, uint32_t* last_sync_ms) {
+	if (*last_sync_ms != 0 && now_ms - *last_sync_ms < 500) return;
+	*last_sync_ms = now_ms;
+	int is_chg = 0, bat_pct = 100;
+	PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
+	BrickedUI_syncLED(BrickedUI_getGameAccentColor(game.name), 0, bat_pct);
+}
+
 #ifndef BRICKED_EMBEDDED_MINARCH
 
 int main(int argc , char* argv[]) {
@@ -258,13 +308,7 @@ int main(int argc , char* argv[]) {
 	Config_readOptions();
 	applyShaderSettings();
 	BrickedDisplay_loadGamePrefs();
-	{
-		int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-		if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
-		else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
-		else cfg_screeny = 64;
-		GFX_setOffsetY(cfg_screeny);
-	}
+	applyScreenOffsets(0);
 	int rewind_initialized = Rewind_init(core.serialize_size ? core.serialize_size() : 0);
 	rewind_init_ready = 1;  // Mark setup as attempted, even if rewind init failed, so option changes can retry it later.
 	if (rewind_initialized && core.serialize_size) Rewind_on_state_change();
@@ -292,43 +336,10 @@ int main(int argc , char* argv[]) {
 		Notification_update(now_ms);
 		
 		// Poll for volume/brightness changes and render Hammer Metal Layer-5 HUD + Micro-Toasts
-		{
-			static int last_volume = -1;
-			static int last_brightness = -1;
-			static int live_hud_mode = 0;
-			static uint32_t live_hud_until = 0;
-			
-			int cur_volume = GetVolume();
-			int cur_brightness = GetBrightness();
-			
-			if (last_volume == -1) {
-				last_volume = cur_volume;
-				last_brightness = cur_brightness;
-			} else {
-				if (cur_brightness != last_brightness) {
-					last_brightness = cur_brightness;
-					live_hud_mode = 1;
-					live_hud_until = now_ms + 1800;
-				}
-				if (cur_volume != last_volume) {
-					last_volume = cur_volume;
-					live_hud_mode = 2;
-					live_hud_until = now_ms + 1800;
-				}
-			}
-			if (live_hud_mode && now_ms >= live_hud_until) live_hud_mode = 0;
-			if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume, fast_forward, max_ff_speed + 1, rewinding)) {
-				Notification_renderToLayer(5);
-			}
-		}
+		updateLiveHud(now_ms);
 
 		// Sync persistent per-zone Ambient Lights + LED cues every 500ms
-		if (last_led_sync_ms == 0 || now_ms - last_led_sync_ms >= 500) {
-			last_led_sync_ms = now_ms;
-			int is_chg = 0, bat_pct = 100;
-			PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
-			BrickedUI_syncLED(BrickedUI_getGameAccentColor(game.name), 0, bat_pct);
-		}
+		syncGameLEDs(now_ms, &last_led_sync_ms);
 
 		if (has_pending_opt_change) {
 			has_pending_opt_change = 0;
@@ -432,6 +443,15 @@ static int minarch_paused_in_ram = 0;
 static char minarch_paused_rom[MAX_PATH] = {0};
 static char minarch_paused_core[MAX_PATH] = {0};
 static SDL_Surface* minarch_paused_shot = NULL;
+static SDL_Surface* minarch_exit_shot = NULL;   // last frame of a game that was just quit
+static int minarch_audio_paused = 0;            // game audio device is open but paused (game paused in RAM, or between games)
+static double minarch_audio_rate = 0, minarch_audio_fps = 0; // what the open device was set up for
+
+SDL_Surface* Minarch_takeExitShot(void) {
+	SDL_Surface* s = minarch_exit_shot;
+	minarch_exit_shot = NULL;
+	return s;
+}
 static int last_applied_scale = -1;
 static int last_applied_bezel = -1;
 static int last_applied_preset = -1;
@@ -478,8 +498,11 @@ void Minarch_unloadPausedGame(int save_state_first) {
 	Config_quit();
 	Special_quit();
 	Input_reset();
-	SND_removeDeviceWatcher();
-	SND_quit();
+	// keep the audio device open (paused) for the next game: opening it again
+	// costs about half a second on the Brick
+	SND_overrideMute(1);
+	SND_pauseAudio(true);
+	minarch_audio_paused = 1;
 	Menu_waitScreenshot();
 
 	rewind_init_ready = 0;
@@ -521,6 +544,7 @@ static void minarchRestoreHomeDisplay(SDL_Surface** shared_screen, const char* t
 
 int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, const char* rom_path, const char* tag_name, int resume_slot) {
 	if (!shared_screen || !*shared_screen || !core_path || !rom_path || !tag_name) return 0;
+	BRK_timing("minarch entered");
 
 	screen = *shared_screen;
 	DEVICE_WIDTH = screen->w;
@@ -570,19 +594,20 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		} else {
 			GFX_resetShaders();
 		}
-		{
-			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-			if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
-			else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
-			else cfg_screeny = 64;
-			GFX_setOffsetX(cfg_screenx);
-			GFX_setOffsetY(cfg_screeny);
-		}
+		applyScreenOffsets(1);
 		Video_resetFade(1); // 1-frame instant resume, zero fade delay
 
-		SND_overrideMute(1);
-		SND_init(core.sample_rate, core.fps);
-		SND_registerDeviceWatcher(Audio_onSinkChanged);
+		if (minarch_audio_paused) {
+			// device stayed open while paused: just unpause it
+			SND_pauseAudio(false);
+			minarch_audio_paused = 0;
+		} else {
+			BrickedUI_audioQuitAfterDrain(150); // the menu-sound device yields to the game
+			SND_overrideMute(1);
+			SND_init(core.sample_rate, core.fps);
+			SND_registerDeviceWatcher(Audio_onSinkChanged);
+			minarch_audio_rate = core.sample_rate; minarch_audio_fps = core.fps;
+		}
 		SND_overrideMute(0);
 		SetVolume(GetVolume());
 
@@ -619,12 +644,14 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		rewind_init_ready = 0;
 
 		Core_open(core_path, tag_name);
+		BRK_timing("core opened (dlopen)");
 		if (!core.handle) {
 			minarchRestoreHomeDisplay(shared_screen, tag_name, 0);
 			return 0;
 		}
 
 		Game_open((char*)rom_path);
+		BRK_timing("rom opened");
 		if (!game.is_open) {
 			Core_close();
 			minarchRestoreHomeDisplay(shared_screen, tag_name, 0);
@@ -638,23 +665,35 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		Config_readOptions();
 
 		Core_init();
+		BRK_timing("config + core init");
 		RA_setMemoryAccessors(core.get_memory_data, core.get_memory_size);
 		RA_init();
 
 		Menu_setCoreVersionDesc(core.version);
 		Core_load();
+		BRK_timing("ra init + game loaded");
 
 		Input_init(NULL);
 		Config_readOptions();
 		Config_readControls();
 
-		SND_overrideMute(1);
-		SND_init(core.sample_rate, core.fps);
-		SND_registerDeviceWatcher(Audio_onSinkChanged);
+		if (minarch_audio_paused && minarch_audio_rate == core.sample_rate && minarch_audio_fps == core.fps) {
+			// same audio format as the last game: reuse the open device
+			SND_pauseAudio(false);
+			minarch_audio_paused = 0;
+		} else {
+			if (minarch_audio_paused) { SND_removeDeviceWatcher(); SND_quit(); minarch_audio_paused = 0; }
+			BrickedUI_audioQuitAfterDrain(150); // the menu-sound device yields to the game
+			SND_overrideMute(1);
+			SND_init(core.sample_rate, core.fps);
+			SND_registerDeviceWatcher(Audio_onSinkChanged);
+			minarch_audio_rate = core.sample_rate; minarch_audio_fps = core.fps;
+		}
 		SND_overrideMute(0);
 		SetVolume(GetVolume());
 
 		Menu_init();
+		BRK_timing("input + audio + menu init");
 		Notification_init();
 		{
 			char* rom_path_for_ra = game.tmp_path[0] ? game.tmp_path : game.path;
@@ -666,32 +705,30 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		}
 		State_resume();
 		Menu_initState();
+		BRK_timing("ra game + state resume");
 
 		PWR_disableAutosleep();
 		PWR_updateFrequency(PWR_UPDATE_FREQ_INGAME, 0);
 
 		GFX_clearLayers(LAYER_ALL);
-		GFX_clear(screen);
+		// keep showing the launch card (not black) while the game finishes loading
+		BrickedUI_drawHandoffCard(screen);
 
 		Special_init();
 		chooseSyncRef();
+		BRK_timing("clear + special init");
 
 		initShaders();
 		Config_readOptions();
 		applyShaderSettings();
 		BrickedDisplay_loadGamePrefs();
 		last_applied_scale = BrickedUI_getDisplayScale();
+		BRK_timing("shaders + display prefs");
 		last_applied_bezel = BrickedUI_getBezelStyle();
 		last_applied_preset = BrickedUI_getDisplayPreset();
-		{
-			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-			if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
-			else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
-			else cfg_screeny = 64;
-			GFX_setOffsetX(cfg_screenx);
-			GFX_setOffsetY(cfg_screeny);
-		}
-		Video_resetFade(0);
+		applyScreenOffsets(1);
+		// with a launch card on screen we crossfade from it instead of fading up from black
+		Video_resetFade(BrickedUI_hasHandoffCard() ? 1 : 0);
 
 		int rewind_initialized = Rewind_init(core.serialize_size ? core.serialize_size() : 0);
 		rewind_init_ready = 1;
@@ -703,15 +740,22 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 	}
 
 	int has_pending_opt_change = 0;
+	BRK_timing("setup done");
 	uint32_t session_start_ms = SDL_GetTicks();
 	uint32_t last_led_sync_ms = 0;
 	uint32_t last_sram_flush_ms = session_start_ms;
+	int logged_first_frame = 0;
+	// put the launch card on the top layer before the first game frame is shown,
+	// so the hand-off never flashes a bare frame
+	int handoff_frame = 0;
+	if (BrickedUI_hasHandoffCard()) BrickedUI_stepHandoffFade(handoff_frame++, 14);
 
 	while (!quit) {
 		GFX_startFrame();
 		uint32_t now_ms = SDL_GetTicks();
 
 		run_frame();
+		if (!logged_first_frame) { BRK_timing("first game frame"); logged_first_frame = 1; }
 		RA_doFrame();
 		Notification_update(now_ms);
 
@@ -722,42 +766,12 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 			RTC_write();
 		}
 
-		{
-			static int last_volume = -1;
-			static int last_brightness = -1;
-			static int live_hud_mode = 0;
-			static uint32_t live_hud_until = 0;
+		updateLiveHud(now_ms);
 
-			int cur_volume = GetVolume();
-			int cur_brightness = GetBrightness();
+		// fade the launch card out over the first frames of the game
+		if (BrickedUI_hasHandoffCard()) BrickedUI_stepHandoffFade(handoff_frame++, 14);
 
-			if (last_volume == -1) {
-				last_volume = cur_volume;
-				last_brightness = cur_brightness;
-			} else {
-				if (cur_brightness != last_brightness) {
-					last_brightness = cur_brightness;
-					live_hud_mode = 1;
-					live_hud_until = now_ms + 1800;
-				}
-				if (cur_volume != last_volume) {
-					last_volume = cur_volume;
-					live_hud_mode = 2;
-					live_hud_until = now_ms + 1800;
-				}
-			}
-			if (live_hud_mode && now_ms >= live_hud_until) live_hud_mode = 0;
-			if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume, fast_forward, max_ff_speed + 1, rewinding)) {
-				Notification_renderToLayer(5);
-			}
-		}
-
-		if (last_led_sync_ms == 0 || now_ms - last_led_sync_ms >= 500) {
-			last_led_sync_ms = now_ms;
-			int is_chg = 0, bat_pct = 100;
-			PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
-			BrickedUI_syncLED(BrickedUI_getGameAccentColor(game.name), 0, bat_pct);
-		}
+		syncGameLEDs(now_ms, &last_led_sync_ms);
 
 		if (has_pending_opt_change) {
 			has_pending_opt_change = 0;
@@ -789,30 +803,24 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		if (elapsed_s > 0) BrickedUI_addPlaytime(game.path, elapsed_s);
 	}
 
+	BrickedUI_dropHandoffCard();
 	if (bricked_shrink_exit) {
-		// Instant Pause-in-RAM: capture live GPU frame + flush SRAM (~5ms total, zero slow state compression!)
-		// Full save state to disk is deferred to Deep Sleep (before_sleep) or game switch/shutdown.
-		int cw = 0, ch = 0;
-		unsigned char* pixels = GFX_GL_screenCapture(&cw, &ch);
+		BRK_timingStart("pause-to-home");
+		// Pause-in-RAM: keep the core loaded, keep its last frame for the home
+		// screen's "paused" card, and only flush SRAM (the full save state is
+		// written at sleep, game switch or shutdown).
 		if (minarch_paused_shot) {
 			SDL_FreeSurface(minarch_paused_shot);
 			minarch_paused_shot = NULL;
 		}
-		if (pixels && cw > 0 && ch > 0) {
-			SDL_Surface* rawSurface = SDL_CreateRGBSurfaceWithFormatFrom(
-				pixels, cw, ch, 32, cw * 4, SDL_PIXELFORMAT_ABGR8888
-			);
-			if (rawSurface) {
-				minarch_paused_shot = SDL_ConvertSurfaceFormat(rawSurface, screen->format->format, 0);
-				SDL_FreeSurface(rawSurface);
-			}
-			free(pixels);
-		}
+		minarch_paused_shot = Video_copyLastFrame();
 
+		// Pause the game's audio device instead of closing it: resuming is then
+		// instant, and Bluetooth audio keeps its connection.
 		SND_overrideMute(1);
-		SDL_Delay(10); // Zero-pop ALSA silence drain
-		SND_removeDeviceWatcher();
-		SND_quit();
+		SDL_Delay(10); // let the muted buffer play out so there is no pop
+		SND_pauseAudio(true);
+		minarch_audio_paused = 1;
 
 		SRAM_write();
 		RTC_write();
@@ -824,34 +832,26 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 
 		// Keep bezel overlay texture warm in VRAM so RAM Resume is instant on Frame 1
 		minarchRestoreHomeDisplay(shared_screen, core.tag, 1);
+		BRK_timing("audio off + sram + home display");
 		return 1; // Paused live in RAM
 	}
 
-	// Full Quit: capture last frame -> smooth 60fps collapse transition immediately -> unload core/ROM
-	int qcw = 0, qch = 0;
-	unsigned char* qpx = GFX_GL_screenCapture(&qcw, &qch);
-	SDL_Surface* quit_shot = NULL;
-	if (qpx && qcw > 0 && qch > 0) {
-		SDL_Surface* raw = SDL_CreateRGBSurfaceWithFormatFrom(
-			qpx, qcw, qch, 32, qcw * 4, SDL_PIXELFORMAT_ABGR8888
-		);
-		if (raw) {
-			quit_shot = SDL_ConvertSurfaceFormat(raw, screen->format->format, 0);
-			SDL_FreeSurface(raw);
-		}
-		free(qpx);
-	}
+	BRK_timingStart("quit-to-home");
+	// Full quit: hand the last frame to the home screen, which shrinks it back
+	// onto the game's cover while the menu fades in (no black collapse).
+	if (minarch_exit_shot) { SDL_FreeSurface(minarch_exit_shot); minarch_exit_shot = NULL; }
+	minarch_exit_shot = Video_copyLastFrame();
 	char last_tag[16] = {0};
 	snprintf(last_tag, sizeof(last_tag), "%s", core.tag);
 
 	SND_overrideMute(1);
-	SDL_Delay(10); // Zero-pop ALSA silence drain
+	SDL_Delay(10); // let the muted buffer play out so there is no pop
 	minarchRestoreHomeDisplay(shared_screen, last_tag, 0);
-	BrickedUI_playPowerOffCollapse(screen, quit_shot);
-	if (quit_shot) SDL_FreeSurface(quit_shot);
+	BRK_timing("capture last frame");
 
 	minarch_paused_in_ram = 1;
 	Minarch_unloadPausedGame(0);
+	BRK_timing("core + game unloaded");
 	unlink(BRICKED_SUSPENDED_PATH);
 	PAD_reset();
 	return 0;
