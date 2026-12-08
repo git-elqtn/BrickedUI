@@ -2213,28 +2213,37 @@ static void present240x160(SDL_Surface* target) {
 		uint32_t* dst_px = (uint32_t*)target->pixels;
 		int dst_pitch = target->pitch / 4;
 
+		// Each source pixel becomes a lit cell plus darker grid lines. Work out the
+		// three shades once per source pixel (240 per row) instead of per screen
+		// pixel (1024 per row), then just copy them out.
+		static uint32_t sh_main[240], sh_gap[240], sh_gap2[240];
+		#define BRK_SHADE_ROW(srow) do { \
+			for (int sx = 0; sx < 240; sx++) { \
+				uint32_t p = (srow)[sx]; \
+				uint32_t r0 = (p >> 16) & 0xFF; \
+				uint32_t g0 = (((p >> 8) & 0xFF) * 252) >> 8; \
+				uint32_t b0 = ((p & 0xFF) * 244) >> 8; \
+				sh_main[sx] = 0xFF000000u | (r0 << 16) | (g0 << 8) | b0; \
+				sh_gap[sx]  = 0xFF000000u | (((r0 * 220) >> 8) << 16) | (((g0 * 220) >> 8) << 8) | ((b0 * 218) >> 8); \
+				sh_gap2[sx] = 0xFF000000u | (((r0 * 196) >> 8) << 16) | (((g0 * 196) >> 8) << 8) | ((b0 * 194) >> 8); \
+			} } while (0)
+
 		if (is_native) {
 			// Native 4x integer (960x640 at x=32, y=16..655) matching _native bezel
 			for (int sy = 0; sy < 160; sy++) {
-				const uint32_t* srow = src_px + sy * src_pitch;
+				BRK_SHADE_ROW(src_px + sy * src_pitch);
 				int dy0 = 16 + sy * 4;
 				uint32_t* d0 = dst_px + (dy0 + 0) * dst_pitch + 32;
-				uint32_t* d1 = dst_px + (dy0 + 1) * dst_pitch + 32;
-				uint32_t* d2 = dst_px + (dy0 + 2) * dst_pitch + 32;
+				for (int sx = 0, dx = 0; sx < 240; sx++, dx += 4) {
+					uint32_t m = sh_main[sx], g = sh_gap[sx];
+					d0[dx] = m; d0[dx + 1] = m; d0[dx + 2] = m; d0[dx + 3] = g;
+				}
+				memcpy(dst_px + (dy0 + 1) * dst_pitch + 32, d0, 960 * 4);
+				memcpy(dst_px + (dy0 + 2) * dst_pitch + 32, d0, 960 * 4);
 				uint32_t* d3 = dst_px + (dy0 + 3) * dst_pitch + 32;
-				for (int sx = 0; sx < 240; sx++) {
-					uint32_t p = srow[sx];
-					uint32_t r0 = (p >> 16) & 0xFF;
-					uint32_t g0 = (((p >> 8) & 0xFF) * 252) >> 8;
-					uint32_t b0 = ((p & 0xFF) * 244) >> 8;
-					uint32_t c_main = 0xFF000000u | (r0 << 16) | (g0 << 8) | b0;
-					uint32_t c_gap  = 0xFF000000u | (((r0 * 220) >> 8) << 16) | (((g0 * 220) >> 8) << 8) | ((b0 * 218) >> 8);
-					uint32_t c_gap2 = 0xFF000000u | (((r0 * 196) >> 8) << 16) | (((g0 * 196) >> 8) << 8) | ((b0 * 194) >> 8);
-					int dx = sx * 4;
-					d0[dx] = c_main; d0[dx + 1] = c_main; d0[dx + 2] = c_main; d0[dx + 3] = c_gap;
-					d1[dx] = c_main; d1[dx + 1] = c_main; d1[dx + 2] = c_main; d1[dx + 3] = c_gap;
-					d2[dx] = c_main; d2[dx + 1] = c_main; d2[dx + 2] = c_main; d2[dx + 3] = c_gap;
-					d3[dx] = c_gap;  d3[dx + 1] = c_gap;  d3[dx + 2] = c_gap;  d3[dx + 3] = c_gap2;
+				for (int sx = 0, dx = 0; sx < 240; sx++, dx += 4) {
+					uint32_t g = sh_gap[sx];
+					d3[dx] = g; d3[dx + 1] = g; d3[dx + 2] = g; d3[dx + 3] = sh_gap2[sx];
 				}
 			}
 			return;
@@ -2261,25 +2270,21 @@ static void present240x160(SDL_Surface* target) {
 			}
 			lut_ready = 1;
 		}
+		int shaded_row = -1;
+		uint32_t* last_plain = NULL; // previous non-gap screen row for the same source row
 		for (int dy = 0; dy < 682; dy++) {
-			const uint32_t* srow = src_px + y_src[dy] * src_pitch;
+			int sy = y_src[dy];
 			uint32_t* drow = dst_px + dy * dst_pitch;
-			int yg = y_gap[dy];
-			for (int dx = 0; dx < 1024; dx++) {
-				uint32_t p = srow[x_src[dx]];
-				uint32_t r0 = (p >> 16) & 0xFF;
-				uint32_t g0 = (((p >> 8) & 0xFF) * 252) >> 8;
-				uint32_t b0 = ((p & 0xFF) * 244) >> 8;
-				int g = yg + x_gap[dx];
-				if (g == 0) {
-					drow[dx] = 0xFF000000u | (r0 << 16) | (g0 << 8) | b0;
-				} else if (g == 1) {
-					drow[dx] = 0xFF000000u | (((r0 * 220) >> 8) << 16) | (((g0 * 220) >> 8) << 8) | ((b0 * 218) >> 8);
-				} else {
-					drow[dx] = 0xFF000000u | (((r0 * 196) >> 8) << 16) | (((g0 * 196) >> 8) << 8) | ((b0 * 194) >> 8);
-				}
+			if (sy != shaded_row) { BRK_SHADE_ROW(src_px + sy * src_pitch); shaded_row = sy; last_plain = NULL; }
+			if (!y_gap[dy]) {
+				if (last_plain) { memcpy(drow, last_plain, 1024 * 4); continue; }
+				for (int dx = 0; dx < 1024; dx++) drow[dx] = x_gap[dx] ? sh_gap[x_src[dx]] : sh_main[x_src[dx]];
+				last_plain = drow;
+			} else {
+				for (int dx = 0; dx < 1024; dx++) drow[dx] = x_gap[dx] ? sh_gap2[x_src[dx]] : sh_gap[x_src[dx]];
 			}
 		}
+		#undef BRK_SHADE_ROW
 		return;
 	}
 
