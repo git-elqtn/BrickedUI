@@ -1433,24 +1433,66 @@ static int runFnAction(int index) {
 }
 static int bricked_log_home_frame = 0; // timing log: report the first home frame after a game
 #ifdef BRICKED_EMBEDDED_MINARCH
+// Any *.sh in a hooks folder means the user expects launch hooks to run.
+static int brickedHasLaunchHooks(void) {
+	const char* hooks = getenv("HOOKS_PATH");
+	if (!hooks || !hooks[0]) return 0;
+	const char* sub[2] = { "pre-launch.d", "post-launch.d" };
+	for (int i = 0; i < 2; i++) {
+		char dir[512];
+		snprintf(dir, sizeof(dir), "%s/%s", hooks, sub[i]);
+		DIR* dh = opendir(dir);
+		if (!dh) continue;
+		struct dirent* de;
+		int found = 0;
+		while ((de = readdir(dh))) {
+			size_t n = strlen(de->d_name);
+			if (n > 3 && !strcmp(de->d_name + n - 3, ".sh")) { found = 1; break; }
+		}
+		closedir(dh);
+		if (found) return 1;
+	}
+	return 0;
+}
+
+// Returns 1 and the core path only when the emulator pak's launch.sh is the
+// standard minarch template, so starting the core in-process does exactly what
+// the script would. Anything custom (extra commands, env setup, functions, a
+// different binary) or installed launch hooks fall back to running launch.sh.
 static int brickedResolveLibretroCore(const char* emu_launch_sh, char* core_out, size_t core_sz) {
+	if (brickedHasLaunchHooks()) return 0;
 	FILE* f = fopen(emu_launch_sh, "r");
 	if (!f) return 0;
 	int uses_minarch = 0;
+	int custom = 0;
 	char emu_exe[128] = {0};
 	char line[512];
 	while (fgets(line, sizeof(line), f)) {
-		if (strstr(line, "minarch.elf")) uses_minarch = 1;
-		if (strncmp(line, "EMU_EXE=", 8) == 0) {
-			const char* v = line + 8;
+		char* t = line;
+		while (*t == ' ' || *t == '\t') t++;
+		size_t n = strlen(t);
+		while (n && (t[n-1] == '\n' || t[n-1] == '\r' || t[n-1] == ' ' || t[n-1] == '\t')) t[--n] = '\0';
+		if (!n || t[0] == '#') continue;
+		if (strstr(t, "minarch.elf")) {
+			// exactly one plain minarch invocation: no chaining, pipes or subshells
+			if (uses_minarch || strstr(t, ";") || strstr(t, "&&") || strstr(t, "||") || strstr(t, "| ") || strstr(t, "`")) custom = 1;
+			uses_minarch = 1;
+			continue;
+		}
+		if (!strncmp(t, "EMU_EXE=", 8)) {
+			const char* v = t + 8;
 			while (*v == '"' || *v == '\'' || *v == ' ') v++;
 			size_t j = 0;
-			while (*v && *v != '"' && *v != '\'' && *v != '\n' && *v != '\r' && *v != ' ' && j + 1 < sizeof(emu_exe)) {
-				emu_exe[j++] = *v++;
-			}
+			while (*v && *v != '"' && *v != '\'' && *v != ' ' && j + 1 < sizeof(emu_exe)) emu_exe[j++] = *v++;
 			emu_exe[j] = '\0';
+			continue;
 		}
+		if (!strncmp(t, "EMU_TAG=", 8) || !strncmp(t, "ROM=", 4) || !strncmp(t, "mkdir -p ", 9) ||
+		    !strncmp(t, "HOME=", 5) || !strcmp(t, "cd \"$HOME\"") || !strcmp(t, "CORES_PATH=$(dirname \"$0\")"))
+			continue;
+		custom = 1; // unrecognised line
 	}
+	if (custom) { fclose(f); LOG_info("BrickedUI: %s is customised, launching it as a separate process\n", emu_launch_sh); return 0; }
 	fclose(f);
 	if (!uses_minarch || !emu_exe[0]) return 0;
 
