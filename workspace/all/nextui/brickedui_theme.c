@@ -95,7 +95,7 @@ static int zone_led_brt[BRICKED_LED_ZONE_COUNT]  = { 60, 60, 60 };
 static int led_cues_enabled = 1;
 static uint32_t led_cue_rgb = 0;
 static uint32_t led_cue_until_ms = 0;
-static int global_disp_preset = 0; // 0=Authentic GBA, 1=Backlit SP-101, 2=Vivid IPS, 3=Sharp Raw, 4=Soft LCD
+static int global_disp_preset = 0; // 0=Original GBA, 1=Backlit SP, 2=Vivid, 3=Sharp Raw, 4=Soft LCD
 static int global_disp_scale = 0;  // 0=Full Width (Aspect), 1=Native 4x, 2=Fullscreen
 static int global_bezel_style = 0; // 0=Hammer, 1=Gunmetal, 2=Indigo, 3=Spice, 4=Famicom, 5=None
 
@@ -691,6 +691,128 @@ static SDL_Surface* getCachedArt(const char* art_path) {
 	art_cache[victim].surf = raw;
 	art_cache[victim].missing = 0;
 	return raw;
+}
+
+// ---------------------------------------------------------------------------
+// Cover art pipeline
+// Box art is usually ~500 px; the menu shows it at 40-68 GBA pixels. Picking
+// every Nth pixel (nearest) threw detail away and aliased. Instead each cover
+// is averaged down once into a 128 px master, then averaged again to every
+// size the menu asks for, reduced to the GBA's 15-bit colours with a light
+// 4x4 ordered dither, and cached, so it reads as pixel art drawn for a GBA.
+// ---------------------------------------------------------------------------
+#define BRK_SIZED_CACHE 64
+
+typedef struct {
+	char path[512];
+	int w, h;            // 0,0 = the 128 px master
+	SDL_Surface* surf;
+	uint32_t used;
+} SizedArtSlot;
+
+static SizedArtSlot sized_art[BRK_SIZED_CACHE];
+static uint32_t sized_art_clock = 0;
+
+// area-average resample to w x h, cropping the source centre to the target aspect
+static SDL_Surface* boxResample(SDL_Surface* src, int w, int h) {
+	if (!src || w <= 0 || h <= 0) return NULL;
+	SDL_Surface* in = (src->format->format == SDL_PIXELFORMAT_ARGB8888) ? src : SDL_ConvertSurfaceFormat(src, SDL_PIXELFORMAT_ARGB8888, 0);
+	if (!in) return NULL;
+	SDL_Surface* out = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (out) {
+		int sw = in->w, sh = in->h, cx = 0, cy = 0;
+		if ((long)sw * h > (long)sh * w) { int nw = (int)((long)sh * w / h); cx = (sw - nw) / 2; sw = nw; }
+		else { int nh = (int)((long)sw * h / w); cy = (sh - nh) / 2; sh = nh; }
+		const uint32_t* sp = (const uint32_t*)in->pixels;
+		int spitch = in->pitch / 4;
+		uint32_t* dp = (uint32_t*)out->pixels;
+		int dpitch = out->pitch / 4;
+		for (int y = 0; y < h; y++) {
+			int y0 = cy + (int)((long)y * sh / h), y1 = cy + (int)((long)(y + 1) * sh / h);
+			if (y1 <= y0) y1 = y0 + 1;
+			for (int x = 0; x < w; x++) {
+				int x0 = cx + (int)((long)x * sw / w), x1 = cx + (int)((long)(x + 1) * sw / w);
+				if (x1 <= x0) x1 = x0 + 1;
+				uint32_t r = 0, g = 0, b = 0, n = 0;
+				for (int yy = y0; yy < y1; yy++) {
+					const uint32_t* row = sp + yy * spitch;
+					for (int xx = x0; xx < x1; xx++) {
+						uint32_t c = row[xx];
+						r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF; n++;
+					}
+				}
+				dp[y * dpitch + x] = 0xFF000000u | ((r / n) << 16) | ((g / n) << 8) | (b / n);
+			}
+		}
+	}
+	if (in != src) SDL_FreeSurface(in);
+	return out;
+}
+
+// reduce to 5 bits per channel (the GBA palette) with a 4x4 ordered dither
+static void quantize15(SDL_Surface* s) {
+	static const int bayer[4][4] = { {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5} };
+	uint32_t* p = (uint32_t*)s->pixels;
+	int pitch = s->pitch / 4;
+	for (int y = 0; y < s->h; y++) {
+		for (int x = 0; x < s->w; x++) {
+			uint32_t c = p[y * pitch + x];
+			int d = (bayer[y & 3][x & 3] - 8) / 2; // -4..+3, about half a 5-bit step
+			uint32_t out = 0xFF000000u;
+			for (int sh = 16; sh >= 0; sh -= 8) {
+				int v = (int)((c >> sh) & 0xFF) + d;
+				if (v < 0) v = 0; if (v > 255) v = 255;
+				v >>= 3;
+				out |= (uint32_t)((v << 3) | (v >> 2)) << sh;
+			}
+			p[y * pitch + x] = out;
+		}
+	}
+}
+
+static SDL_Surface* findSized(const char* path, int w, int h) {
+	for (int i = 0; i < BRK_SIZED_CACHE; i++) {
+		if (sized_art[i].surf && sized_art[i].w == w && sized_art[i].h == h && strcmp(sized_art[i].path, path) == 0) {
+			sized_art[i].used = ++sized_art_clock;
+			return sized_art[i].surf;
+		}
+	}
+	return NULL;
+}
+
+static SDL_Surface* storeSized(const char* path, int w, int h, SDL_Surface* surf) {
+	int victim = 0; uint32_t oldest = UINT32_MAX;
+	for (int i = 0; i < BRK_SIZED_CACHE; i++) {
+		if (!sized_art[i].surf) { victim = i; break; }
+		// keep masters longer than sized copies
+		uint32_t age = sized_art[i].used + (sized_art[i].w == 0 ? 64u : 0u);
+		if (age < oldest) { oldest = age; victim = i; }
+	}
+	if (sized_art[victim].surf) SDL_FreeSurface(sized_art[victim].surf);
+	snprintf(sized_art[victim].path, sizeof(sized_art[victim].path), "%s", path);
+	sized_art[victim].w = w; sized_art[victim].h = h;
+	sized_art[victim].surf = surf;
+	sized_art[victim].used = ++sized_art_clock;
+	return surf;
+}
+
+// the cover at exactly w x h GBA pixels, as pixel art (NULL if there is no art)
+static SDL_Surface* getArtSized(const char* path, int w, int h) {
+	if (!path || !path[0] || w <= 0 || h <= 0) return NULL;
+	SDL_Surface* hit = findSized(path, w, h);
+	if (hit) return hit;
+	SDL_Surface* master = findSized(path, 0, 0);
+	if (!master) {
+		SDL_Surface* full = getCachedArt(path);
+		if (!full) return NULL;
+		master = boxResample(full, 128, 128);
+		if (!master) return NULL;
+		storeSized(path, 0, 0, master);
+	}
+	SDL_Surface* sized = boxResample(master, w, h);
+	if (!sized) return NULL;
+	quantize15(sized);
+	return storeSized(path, w, h, sized);
 }
 
 static void loadPrefs(void) {
@@ -1554,7 +1676,8 @@ static void drawGameMedia240(SDL_Surface* s, int cx, int cy, int size,
 		pxNotchedRect(s, cx0 + (cw * 18) / 100, cy0 + 11, (cw * 64) / 100, 6, 0x262A32);
 		int sx = cx0 + 7, sy = cy0 + 19, sw = cw - 14, sh = ch - 26;
 		fillRect(s, sx - 1, sy - 1, sw + 2, sh + 2, 0x1C2026);
-		if (art) { SDL_Rect dst = { sx, sy, sw, sh }; SDL_BlitScaled(art, NULL, s, &dst); }
+		SDL_Surface* px_art = art ? getArtSized(item->art_path, sw, sh) : NULL;
+		if (px_art) { SDL_Rect dst = { sx, sy, sw, sh }; SDL_BlitSurface(px_art, NULL, s, &dst); }
 		else fillRect(s, sx, sy, sw, sh, mood);
 		int ax = cx0 + cw / 2, ay = cy0 + ch - 5;
 		fillRect(s, ax - 3, ay, 7, 1, 0x22262E); fillRect(s, ax - 2, ay + 1, 5, 1, 0x22262E);
@@ -1562,7 +1685,8 @@ static void drawGameMedia240(SDL_Surface* s, int cx, int cy, int size,
 	} else {
 		drawSculptedFrame(s, x, y, w, h, isHero ? mood : th->muted, 0xFFFFFF, 0xFFFFFF, 0xC0C8D2);
 		int ix = x + 3, iy = y + 3, iw = w - 6, ih = h - 6;
-		if (art && iw > 4) { SDL_Rect dst = { ix, iy, iw, ih }; SDL_BlitScaled(art, NULL, s, &dst); }
+		SDL_Surface* px_art = (art && iw > 4) ? getArtSized(item->art_path, iw, ih) : NULL;
+		if (px_art) { SDL_Rect dst = { ix, iy, iw, ih }; SDL_BlitSurface(px_art, NULL, s, &dst); }
 		else {
 			fillRect(s, ix, iy, iw, ih, mood);
 			if (item && item->title && item->title[0]) {
@@ -2360,13 +2484,37 @@ void BrickedUI_dropHandoffCard(void) {
 }
 
 // draws the cover (or a mood-coloured placeholder) at x,y,size into the 240x160 buffer
-static void drawLaunchArt(SDL_Surface* art, const char* title, uint32_t mood, int x, int y, int sz) {
+// maps a rectangle in the 240x160 buffer to screen pixels for the current
+// display mode (native 4x at 32,16 or full-width 1024x682)
+static SDL_Rect map240ToScreen(int x, int y, int w, int h) {
+	SDL_Rect r;
+	if (global_disp_scale == 1) { r.x = 32 + x * 4; r.y = 16 + y * 4; r.w = w * 4; r.h = h * 4; }
+	else {
+		r.x = (x * 1024) / 240; r.y = (y * 682) / 160;
+		r.w = ((x + w) * 1024) / 240 - r.x; r.h = ((y + h) * 682) / 160 - r.y;
+	}
+	return r;
+}
+
+// Sharp cover for the launch card: the cover at the screen's full resolution,
+// drawn over the pixel UI after it has been scaled up.
+static void drawSharpArt(SDL_Surface* target, SDL_Surface* art, int x, int y, int sz) {
+	if (!target || !art || target->w != 1024 || target->h != 768) return;
+	SDL_Rect r = map240ToScreen(x, y, sz, sz);
+	SDL_Surface* hi = boxResample(art, r.w, r.h);
+	if (!hi) return;
+	SDL_BlitSurface(hi, NULL, target, &r);
+	SDL_FreeSurface(hi);
+}
+
+static void drawLaunchArt(const char* art_path, SDL_Surface* art, const char* title, uint32_t mood, int x, int y, int sz) {
 	const BrickedTheme* th = &THEMES[cur_theme];
 	fillRect(gba_fb, x - 2, y - 2, sz + 4, sz + 4, th->shadow);
 	fillRect(gba_fb, x - 1, y - 1, sz + 2, sz + 2, th->accent);
-	if (art) {
+	SDL_Surface* px_art = art ? getArtSized(art_path, sz, sz) : NULL;
+	if (px_art) {
 		SDL_Rect dst = { x, y, sz, sz };
-		SDL_BlitScaled(art, NULL, gba_fb, &dst);
+		SDL_BlitSurface(px_art, NULL, gba_fb, &dst);
 	} else {
 		fillRect(gba_fb, x, y, sz, sz, mood);
 		char ini[3] = { title && title[0] ? title[0] : '?', title && title[0] && title[1] ? title[1] : 0, 0 };
@@ -2402,7 +2550,7 @@ void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
 		int sz = sz0 + (int)((sz1 - sz0) * grow);
 		int cx = cx0 + (int)((120 - cx0) * dim);
 		int cy = cy0 + (int)((62 - cy0) * dim); // card ends a little high to make room for the title
-		drawLaunchArt(art, title, mood, cx - sz / 2, cy - sz / 2, sz);
+		drawLaunchArt(item ? item->art_path : NULL, art, title, mood, cx - sz / 2, cy - sz / 2, sz);
 		if (title && f >= frames / 2) {
 			char clipped[64]; snprintf(clipped, sizeof(clipped), "%s", title);
 			int w = measureVWF(clipped, 1);
@@ -2412,6 +2560,8 @@ void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
 			blendRect(gba_fb, 120 - w / 2, 124, w, 10, th->bg, (uint8_t)(255 - a));
 		}
 		present240x160(target);
+		// the card's cover sharpens to full resolution as it settles
+		if (art && t >= 0.5f) drawSharpArt(target, art, cx - sz / 2, cy - sz / 2, sz);
 		GFX_flip(target);
 	}
 	// keep the finished card: it stays on screen during loading and fades into the game
