@@ -1012,4 +1012,9 @@ void Autopilot_saveRGBA(const unsigned char* rgba, int w, int h, int pitch);
 void BRK_timingStart(const char* what);
 void BRK_timing(const char* step);
 
+// LCD response (ghosting) before the screen shader; rise/fall = share of the
+// change shown per frame (1,1 = off). See generic_video.c.
+void PLAT_setLCDResponse(float rise, float fall);
+#define GFX_setLCDResponse PLAT_setLCDResponse
+
 #endif

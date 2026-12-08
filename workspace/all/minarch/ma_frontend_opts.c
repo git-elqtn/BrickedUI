@@ -48,7 +48,7 @@ static int MenuList_freeItems(MenuList* list, int i) {
 
 #define BRICKED_DISPLAY_PREFS_FILE SHARED_USERDATA_PATH "/.minui/bricked_display.txt"
 #define BRICKED_FF_PREFS_FILE      SHARED_USERDATA_PATH "/.minui/bricked_ff.txt"
-#define BRICKED_PRESET_COUNT       5
+#define BRICKED_PRESET_COUNT       6
 
 static int bricked_display_preset = 0; // 0=Original GBA (no light), 1=Backlit SP, 2=Vivid, 3=Sharp Raw, 4=Soft LCD
 static char* bricked_preset_labels[] = {
@@ -57,6 +57,7 @@ static char* bricked_preset_labels[] = {
 	"Vivid",
 	"Sharp Raw",
 	"Soft LCD",
+	"Frontlit SP",
 	NULL
 };
 static char* bricked_led_mode_labels[] = {
@@ -144,6 +145,14 @@ void BrickedDisplay_applyPreset(int preset, int save_pref) {
 	if (preset == 0) sh_file = "brickedui-agb001.glsl";
 	else if (preset == 1) sh_file = "brickedui-sp101.glsl";
 	else if (preset == 2) sh_file = "brickedui-vivid.glsl";
+	else if (preset == 5) sh_file = "brickedui-ags001.glsl";
+
+	// LCD response (ghosting): share of each change shown per frame, getting
+	// lighter / getting darker. The original GBA panel was the slowest.
+	if (preset == 0)      GFX_setLCDResponse(0.55f, 0.40f); // Original GBA
+	else if (preset == 5) GFX_setLCDResponse(0.60f, 0.45f); // Frontlit SP
+	else if (preset == 1) GFX_setLCDResponse(0.80f, 0.65f); // Backlit SP
+	else                  GFX_setLCDResponse(1.0f, 1.0f);   // Vivid / raw: instant
 
 	if (sh_file) {
 		int idx = findShaderIdxByName(sh_file);

@@ -918,7 +918,7 @@ static void loadPrefs(void) {
 			}
 		}
 		if (n >= 11) led_cues_enabled = cues ? 1 : 0;
-		if (n >= 12 && dp >= 0 && dp <= 4) global_disp_preset = dp;
+		if (n >= 12 && dp >= 0 && dp <= 5) global_disp_preset = dp;
 		if (n >= 13 && ds >= 0 && ds <= 2) global_disp_scale = ds;
 		if (n >= 14 && bz >= 0 && bz <= 5) global_bezel_style = bz;
 	}
@@ -1272,8 +1272,8 @@ static void reloadBezelSoon(void) {
 
 int BrickedUI_getDisplayPreset(void) { return global_disp_preset; }
 void BrickedUI_setDisplayPreset(int preset) {
-	if (preset < 0) preset = 4;
-	if (preset > 4) preset = 0;
+	if (preset < 0) preset = 5;
+	if (preset > 5) preset = 0;
 	global_disp_preset = preset;
 	savePrefs();
 }
@@ -1284,6 +1284,7 @@ const char* BrickedUI_getDisplayPresetName(int preset) {
 		case 2: return "Vivid";
 		case 3: return "Sharp Raw";
 		case 4: return "Soft LCD";
+		case 5: return "Frontlit SP";
 		default: return "Original GBA";
 	}
 }

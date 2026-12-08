@@ -72,6 +72,17 @@ ShaderProgram s_shader_default = {0};
 ShaderProgram s_shader_overlay = {0};
 ShaderProgram s_noshader = {0};
 
+// LCD response (ghosting): a small pass at the game's own resolution that
+// blends each frame toward the last one shown. rise/fall = share of the change
+// shown per frame (1 = instant = off). Set per screen preset.
+static ShaderProgram s_lcd_response = {0};
+static float lcd_rise = 1.0f, lcd_fall = 1.0f;
+static int lcd_resp_valid = 0;   // the previous-frame buffer holds a real frame
+void PLAT_setLCDResponse(float rise, float fall) {
+	lcd_rise = rise; lcd_fall = fall;
+	lcd_resp_valid = 0;
+}
+
 typedef struct ShaderPass {
 	ShaderProgram * program;
 	int filter;
@@ -2228,6 +2239,51 @@ void PLAT_GL_Swap() {
     last_w = vid.blit->src_w;
     last_h = vid.blit->src_h;
 
+    GLuint first_input = orig_texture;
+    if (nrofshaders > 0 && (lcd_rise < 0.999f || lcd_fall < 0.999f)) {
+        static ShaderPass resp_pass[2];
+        static int resp_idx = 0, resp_w = 0, resp_h = 0;
+        static int resp_tried = 0;
+        if (!s_lcd_response.shader_p && !resp_tried) {
+            resp_tried = 1;
+            init_shader_program(&s_lcd_response, SYSSHADERS_FOLDER, "lcd_response.glsl");
+        }
+        if (s_lcd_response.shader_p) {
+            if (resp_w != vid.blit->src_w || resp_h != vid.blit->src_h || reloadShaderTextures) {
+                resp_w = vid.blit->src_w; resp_h = vid.blit->src_h;
+                for (int k = 0; k < 2; k++) {
+                    resp_pass[k].program = &s_lcd_response;
+                    resp_pass[k].filter = GL_NEAREST;
+                    resp_pass[k].scale = 1;
+                    resp_pass[k].srcw = resp_pass[k].texw = resp_w;
+                    resp_pass[k].srch = resp_pass[k].texh = resp_h;
+                    resp_pass[k].target_updated = 1;
+                }
+                lcd_resp_valid = 0;
+            }
+            ShaderPass* cur = &resp_pass[resp_idx];
+            ShaderPass* prv = &resp_pass[resp_idx ^ 1];
+            GLuint prev_tex = (lcd_resp_valid && prv->target_texture) ? prv->target_texture : orig_texture;
+            glUseProgram(s_lcd_response.shader_p);
+            GLint u;
+            if ((u = glGetUniformLocation(s_lcd_response.shader_p, "PrevTexture")) >= 0) glUniform1i(u, 1);
+            if ((u = glGetUniformLocation(s_lcd_response.shader_p, "RiseRate")) >= 0) glUniform1f(u, lcd_rise);
+            if ((u = glGetUniformLocation(s_lcd_response.shader_p, "FallRate")) >= 0) glUniform1f(u, lcd_fall);
+            if ((u = glGetUniformLocation(s_lcd_response.shader_p, "HasPrev")) >= 0) glUniform1f(u, lcd_resp_valid ? 1.0f : 0.0f);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, prev_tex);
+            glActiveTexture(GL_TEXTURE0);
+            runShaderPass(cur, orig_texture, &cur->target_texture,
+                          shaders[0].filter, 0, 0, resp_w, resp_h);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glActiveTexture(GL_TEXTURE0);
+            first_input = cur->target_texture;
+            resp_idx ^= 1;
+            lcd_resp_valid = 1;
+        }
+    }
+
     for (int i = 0; i < nrofshaders; i++) {
         int src_w = last_w;
         int src_h = last_h;
@@ -2270,7 +2326,7 @@ void PLAT_GL_Swap() {
 
         runShaderPass(
 			&shaders[i],
-			(i == 0) ? orig_texture : shaders[i - 1].target_texture,
+			(i == 0) ? first_input : shaders[i - 1].target_texture,
 			&shaders[i].target_texture,
 			(i == nrofshaders - 1) ? s_pass_finalscale.filter : shaders[i+1].filter,
 			0, 0, dst_w, dst_h);
