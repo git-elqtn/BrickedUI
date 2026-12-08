@@ -2,18 +2,24 @@
  * BrickedUI GBA LCD: Vivid
  *
  * The game's colours exactly as the console outputs them, on true black:
- * no screen tint, no lifted blacks, full saturation, with a thin dark gap
- * so the pixels still read as an LCD. Saturation above 1 boosts colour.
+ * no screen tint, no lifted blacks, full saturation, with a thin dark gap so
+ * the pixels still read as an LCD. Saturation above 1 boosts colour.
  *
- * The pixel grid follows the GAME's pixels, not the screen's: every screen
- * pixel works out which GBA pixel it shows and whether it is that pixel's
- * last column/row. So each GBA pixel gets exactly one gap line at integer
- * 4x, at full-width (about 4.27x, cells 4 or 5 screen pixels wide) and when
- * stretched, with no drifting or doubled lines.
+ * Pixel grid: at integer scales (4x) every GBA pixel is a crisp square with a
+ * one-pixel gap. At full width (about 4.27x) or stretched, hard one-pixel gaps
+ * would land 4 or 5 screen pixels apart in a repeating rhythm that reads as a
+ * checkerboard, so there each edge is softened with a tent about SOFTEN screen
+ * pixels each side and drawn at its true position: every gap then has the same
+ * total darkness (within about 1%) and nearly the same sharpness.
  */
 #pragma parameter VIVID_BRIGHT "Brightness" 1.0 0.6 1.4 0.02
-#pragma parameter VIVID_GRID "Pixel gap strength" 0.3 0.0 1.0 0.05
+#pragma parameter GAP "Pixel gap (fraction of a pixel)" 0.25 0.0 0.4 0.01
+#pragma parameter SOFTEN "Grid softening at non-integer scales" 1.25 0.0 2.0 0.05
+#pragma parameter VIVID_GRID "Pixel gap darkness" 0.45 0.0 1.0 0.05
 #pragma parameter VIVID_SAT "Saturation" 1.0 0.5 1.6 0.05
+#define HAS_SHADOW 0
+#define SHADOW 0.0
+#define SHADOW_W 0.0
 
 #if defined(VERTEX)
 
@@ -67,41 +73,90 @@ uniform COMPAT_PRECISION vec2 OutputSize;
 
 #ifdef PARAMETER_UNIFORM
 uniform COMPAT_PRECISION float VIVID_BRIGHT;
+uniform COMPAT_PRECISION float GAP;
+uniform COMPAT_PRECISION float SOFTEN;
 uniform COMPAT_PRECISION float VIVID_GRID;
 uniform COMPAT_PRECISION float VIVID_SAT;
 #else
 #define VIVID_BRIGHT 1.0
-#define VIVID_GRID 0.3
+#define GAP 0.25
+#define SOFTEN 1.25
+#define VIVID_GRID 0.45
 #define VIVID_SAT 1.0
 #endif
 
 COMPAT_VARYING vec2 vTex;
 
-vec3 texel(vec2 cell) {
-    return COMPAT_TEXTURE(Texture, (cell + 0.5) / TextureSize).rgb;
-}
-
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
-void main() {
-    // position in GBA pixels, and how many GBA pixels one screen pixel covers
-    vec2 pos  = vTex * TextureSize;
-    vec2 stp  = TextureSize / max(OutputSize, vec2(1.0));
-    vec2 cell = floor(pos);
-
-    // screen up = +y in texture space here (top of the quad has v = 1)
-    float last_col  = step(cell.x + 0.5, floor(pos.x + stp.x));   // right-most screen column of this GBA pixel
-    float last_row  = step(floor(pos.y - stp.y) + 0.5, cell.y);   // bottom screen row
-    float first_col = step(floor(pos.x - stp.x) + 0.5, cell.x);   // left-most column
-    float first_row = step(cell.y + 0.5, floor(pos.y + stp.y));   // top row
-    float gap = max(last_col, last_row);
-
-    vec3 src = texel(cell);
-
+// the lit colour of one GBA pixel on this panel, in linear light
+vec3 panel(vec2 c) {
+    vec3 src = COMPAT_TEXTURE(Texture, (c + 0.5) / TextureSize).rgb;
     vec3 lin = pow(src, vec3(2.2));
-    float l = luma(lin);
-    vec3 col = max(mix(vec3(l), lin, VIVID_SAT), 0.0);
-    col = mix(col, col * 0.15, gap * VIVID_GRID);
+    return max(mix(vec3(luma(lin)), lin, VIVID_SAT), 0.0);
+}
+
+// what shows in the gap around a lit pixel
+vec3 gapColor(vec3 L) {
+    return L * (1.0 - VIVID_GRID);
+}
+
+// Cumulative tent filter of half-width h: how much of a filter centred at t
+// lies past an edge at 0. h = 0 gives a hard step.
+float tcdf(float t, float h) {
+    if (h <= 0.0) return step(0.0, t);
+    t = clamp(t, -h, h);
+    float q = (t + h) / h;
+    return t <= 0.0 ? 0.5 * q * q : 1.0 - 0.5 * (2.0 - q) * (2.0 - q);
+}
+// filtered coverage of the band [k+a, k+b] repeating every GBA pixel, seen at c
+float band(float c, float a, float b, float h) {
+    float k = floor(c);
+    float s = 0.0;
+    for (int i = -1; i <= 1; i++) {
+        float kk = k + float(i);
+        s += tcdf(c - (kk + a), h) - tcdf(c - (kk + b), h);
+    }
+    return clamp(s, 0.0, 1.0);
+}
+
+void main() {
+    vec2 pos = vTex * TextureSize;                          // in GBA pixels
+    vec2 stp = TextureSize / max(OutputSize, vec2(1.0));    // GBA pixels per screen pixel
+
+    // At an integer scale (eg. 4x) every edge lands on a screen pixel, so keep
+    // edges hard. Otherwise soften every edge with a tent about SOFTEN screen
+    // pixels each side: gaps then sit at their true positions with the same
+    // darkness, instead of snapping into a 4/5-pixel rhythm that reads as a
+    // checkerboard.
+    vec2 per = 1.0 / stp;
+    vec2 non_int = step(vec2(0.02), abs(per - floor(per + 0.5)));
+    vec2 h = SOFTEN * stp * non_int;                         // tent half-width in GBA pixels
+
+    vec2 base = floor(pos - h);
+    float nx = tcdf(pos.x - (base.x + 1.0), h.x);            // weight of the next GBA pixel
+    float ny = tcdf(pos.y - (base.y + 1.0), h.y);
+    float gx = band(pos.x, 1.0 - GAP, 1.0, h.x);             // gap on each pixel's right edge
+    float gy = band(pos.y, 0.0, GAP, h.y);                   // and bottom edge (screen up = +y)
+    float g  = gx + gy - gx * gy;
+
+    vec3 L00 = panel(base);
+    vec3 L10 = panel(base + vec2(1.0, 0.0));
+    vec3 L01 = panel(base + vec2(0.0, 1.0));
+    vec3 L11 = panel(base + vec2(1.0, 1.0));
+    vec3 L = mix(mix(L00, L10, nx), mix(L01, L11, nx), ny);
+    vec3 col = mix(L, gapColor(L), g);
+#if HAS_SHADOW
+    // the pixel layer sits above the reflector: a darker neighbour up-left
+    // shades a thin strip along each pixel's left and top edges
+    vec2 cell = floor(pos);
+    vec3 Lc = panel(cell);
+    float dl = max(0.0, luma(Lc) - luma(panel(cell - vec2(1.0, 0.0))));
+    float du = max(0.0, luma(Lc) - luma(panel(cell + vec2(0.0, 1.0))));
+    float sx = band(pos.x, 0.0, SHADOW_W, h.x);              // left strip
+    float sy = band(pos.y, 1.0 - SHADOW_W, 1.0, h.y);        // top strip
+    col *= 1.0 - SHADOW * (1.0 - g) * max(sx * dl, sy * du);
+#endif
     FragColor = vec4(pow(clamp(col * VIVID_BRIGHT, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }
 #endif
