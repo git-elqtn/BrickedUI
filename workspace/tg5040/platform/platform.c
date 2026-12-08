@@ -222,12 +222,32 @@ int PLAT_isUSBConnected(void)
 	return connected;
 }
 
+extern int scaleBrightness(int); // libmsettings: 0-10 level -> 0-255 raw
+
+// The backlight fades instead of snapping: a quick dim on sleep (~200 ms) and
+// a soft glow back up on wake (~260 ms), like a panel powering down and up.
 void PLAT_enableBacklight(int enable) {
+	int target = scaleBrightness(GetBrightness());
+	if (target < 8) target = 8;
 	if (enable) {
-		if (is_brick || is_brickpro) SetRawBrightness(8);
-		SetBrightness(GetBrightness());
+		const int steps = 13;
+		for (int i = 1; i <= steps; i++) {
+			float t = (float)i / steps;
+			float e = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t); // ease out
+			int v = 8 + (int)((target - 8) * e);
+			SetRawBrightness(v);
+			usleep(20000);
+		}
+		SetBrightness(GetBrightness()); // land exactly on the user's setting
 	}
 	else {
+		const int steps = 10;
+		for (int i = 1; i <= steps; i++) {
+			float t = (float)i / steps;
+			int v = (int)(target * (1.0f - t * t)); // ease in
+			SetRawBrightness(v);
+			usleep(20000);
+		}
 		SetRawBrightness(0);
 	}
 }
