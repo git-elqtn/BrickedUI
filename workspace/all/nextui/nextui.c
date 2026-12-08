@@ -1042,7 +1042,7 @@ static Array* getBacklogBeaten(void) {
 
 static void populateBrickedTools(BrickedSettingsState* cfg) {
 	cfg->tool_count = 0;
-	// Built-in BrickedUI Tools: Search, Surprise Me, Scan & Scrape, OTA Update
+	// Built-in BrickedUI Tools: Search, Surprise Me, Scan & Scrape (updates are installed manually)
 	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Search Library");
 	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_SEARCH__");
 	cfg->tool_count++;
@@ -1051,9 +1051,6 @@ static void populateBrickedTools(BrickedSettingsState* cfg) {
 	cfg->tool_count++;
 	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Scan & Scrape");
 	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_SCRAPER__");
-	cfg->tool_count++;
-	snprintf(cfg->tool_names[cfg->tool_count], sizeof(cfg->tool_names[0]), "Check for Update");
-	snprintf(cfg->tool_paths[cfg->tool_count], sizeof(cfg->tool_paths[0]), "__BRICKED_OTA__");
 	cfg->tool_count++;
 
 	char tools_dir[256];
@@ -3286,128 +3283,6 @@ static int brickedStrCaseContains(const char* haystack, const char* needle) {
 	return 0;
 }
 
-static void runBrickedOtaCheck(void) {
-	if (!WIFI_connected()) {
-		BrickedUI_showToast("Connect Wi-Fi first!", 0xCC2830);
-		BrickedUI_playSFX(BRICKED_SFX_BACK);
-		return;
-	}
-	// Optional local OTA script override
-	const char* custom_sh = SHARED_USERDATA_PATH "/.minui/bricked_ota.sh";
-	if (exists((char*)custom_sh)) {
-		char cmd[320];
-		snprintf(cmd, sizeof(cmd), "sh '%s' >/tmp/bricked_ota.log 2>&1", custom_sh);
-		int rc = system(cmd);
-		BrickedUI_showToast(rc == 0 ? "Update staged! Reboot to apply" : "OTA check failed", rc == 0 ? 0x22A062 : 0xCC2830);
-		BrickedUI_haptic(3, 22);
-		return;
-	}
-	// Check for user-configured OTA endpoint or default GitHub Releases endpoint
-	char api_url[256] = {0};
-	const char* url_cfg = SHARED_USERDATA_PATH "/.minui/bricked_ota_url.txt";
-	if (exists((char*)url_cfg)) {
-		getFile((char*)url_cfg, api_url, sizeof(api_url));
-		trimTrailingNewlines(api_url);
-	}
-	if (!api_url[0]) {
-		snprintf(api_url, sizeof(api_url), "%s%s/%s/%s/releases/latest",
-		         "https://", "api.github.com", "repos/git-elqtn", "BrickedUI");
-	}
-	BrickedUI_showToast("Checking for updates...", 0x4A90E2);
-	BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
-	                     bricked_cached_items, bricked_cached_count, top ? top->selected : 0,
-	                     bricked_cart_mode, NULL, 0, NULL, NULL, 0, &bricked_cfg, bricked_bat_pct);
-	GFX_flip(screen);
-
-	int use_curl = (system("command -v curl >/dev/null 2>&1") == 0);
-	const char* rel_json = "/tmp/bricked_rel.json";
-	if (!brickedHttpDownload(api_url, rel_json, 12, use_curl)) {
-		BrickedUI_showToast("No releases or network error", 0xCC2830);
-		BrickedUI_playSFX(BRICKED_SFX_BACK);
-		return;
-	}
-	FILE* f = fopen(rel_json, "rb");
-	if (!f) { BrickedUI_showToast("OTA read failed", 0xCC2830); return; }
-	fseek(f, 0, SEEK_END);
-	long fsz = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	if (fsz <= 0 || fsz > 262144) { fclose(f); unlink(rel_json); BrickedUI_showToast("No release found", 0xCC2830); return; }
-	char* buf = malloc((size_t)fsz + 1);
-	if (!buf) { fclose(f); unlink(rel_json); return; }
-	size_t nr = fread(buf, 1, (size_t)fsz, f);
-	buf[nr] = '\0';
-	fclose(f);
-	unlink(rel_json);
-
-	char tag[64] = {0}, dl_url[512] = {0};
-	char* tp = strstr(buf, "\"tag_name\"");
-	if (tp) {
-		tp = strchr(tp + 10, '"');
-		if (tp) {
-			tp++;
-			size_t j = 0;
-			while (*tp && *tp != '"' && j + 1 < sizeof(tag)) tag[j++] = *tp++;
-			tag[j] = '\0';
-		}
-	}
-	char* up = buf;
-	while ((up = strstr(up, "\"browser_download_url\"")) != NULL) {
-		up = strchr(up + 22, '"');
-		if (!up) break;
-		up++;
-		char cand[512];
-		size_t j = 0;
-		while (*up && *up != '"' && j + 1 < sizeof(cand)) cand[j++] = *up++;
-		cand[j] = '\0';
-		if (strstr(cand, "MinUI.zip") || strstr(cand, "BrickedUI") || strstr(cand, ".zip")) {
-			snprintf(dl_url, sizeof(dl_url), "%s", cand);
-			if (strstr(cand, "MinUI.zip")) break;
-		}
-	}
-	free(buf);
-
-	if (!tag[0] || !dl_url[0]) {
-		BrickedUI_showToast("No OTA zip in latest release", 0xD89818);
-		return;
-	}
-	const char* tag_file = SHARED_USERDATA_PATH "/.minui/bricked_ota_tag.txt";
-	char cur_tag[64] = {0};
-	if (exists((char*)tag_file)) {
-		getFile((char*)tag_file, cur_tag, sizeof(cur_tag));
-		trimTrailingNewlines(cur_tag);
-	}
-	if (cur_tag[0] && strcmp(cur_tag, tag) == 0) {
-		char msg[64];
-		snprintf(msg, sizeof(msg), "Up to date (%s)", tag);
-		BrickedUI_showToast(msg, 0x22A062);
-		BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
-		return;
-	}
-	char dl_msg[64];
-	snprintf(dl_msg, sizeof(dl_msg), "Downloading %s...", tag);
-	BrickedUI_showToast(dl_msg, 0x4A90E2);
-	BrickedUI_renderHome(screen, bricked_view_mode, bricked_tab_labels, bricked_tab_count, bricked_active_tab,
-	                     bricked_cached_items, bricked_cached_count, top ? top->selected : 0,
-	                     bricked_cart_mode, NULL, 0, NULL, NULL, 0, &bricked_cfg, bricked_bat_pct);
-	GFX_flip(screen);
-
-	const char* tmp_zip = SDCARD_PATH "/.bricked_ota.zip";
-	const char* dst_zip = SDCARD_PATH "/MinUI.zip";
-	if (brickedHttpDownload(dl_url, tmp_zip, 120, use_curl) && exists((char*)tmp_zip)) {
-		rename(tmp_zip, dst_zip);
-		putFile((char*)tag_file, tag);
-		char ok_msg[64];
-		snprintf(ok_msg, sizeof(ok_msg), "Staged %s! Reboot to update", tag);
-		BrickedUI_showToast(ok_msg, 0x22A062);
-		BrickedUI_playSFX(BRICKED_SFX_TOGGLE);
-		BrickedUI_haptic(5, 40);
-	} else {
-		unlink(tmp_zip);
-		BrickedUI_showToast("OTA download failed", 0xCC2830);
-		BrickedUI_playSFX(BRICKED_SFX_BACK);
-	}
-}
-
 typedef struct {
 	char title[256];
 	char path[256];
@@ -4299,9 +4174,6 @@ int main (int argc, char *argv[]) {
 							} else if (strcmp(tp, "__BRICKED_SCRAPER__") == 0) {
 								bricked_cfg.open = 0;
 								runBrickedScraper();
-							} else if (strcmp(tp, "__BRICKED_OTA__") == 0) {
-								bricked_cfg.open = 0;
-								runBrickedOtaCheck();
 							} else {
 								bricked_cfg.open = 0;
 								Entry* pak = Entry_newNamed(bricked_cfg.tool_paths[bricked_cfg.idx], ENTRY_PAK, bricked_cfg.tool_names[bricked_cfg.idx]);

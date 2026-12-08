@@ -2111,7 +2111,7 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 		if (cfg->status_msg[0]) drawVWFClipped(s, cfg->status_msg, x + 12, y + 99, w - 24, th->accent, 1);
 		else drawVWF(s, "Supports BT Audio & Gamepads", x + 12, y + 99, th->muted, 0);
 	} else {
-		// Tab 4: Tools (Search, Surprise Me, Scan & Scrape, OTA Update, + Tools/*.pak) + Playtime Stats strip
+		// Tab 4: Tools (Search, Surprise Me, Scan & Scrape, + Tools/*.pak) + Playtime Stats strip
 		if (cfg->tool_count > 0) {
 			const char* tlbl[BRICKED_SCAN_MAX];
 			const char* tval[BRICKED_SCAN_MAX];
