@@ -1081,12 +1081,12 @@ void BrickedUI_setDisplayPreset(int preset) {
 }
 const char* BrickedUI_getDisplayPresetName(int preset) {
 	switch (preset) {
-		case 0: return "Authentic GBA";
-		case 1: return "Backlit SP-101";
-		case 2: return "Vivid IPS";
+		case 0: return "Original GBA";
+		case 1: return "Backlit SP";
+		case 2: return "Vivid";
 		case 3: return "Sharp Raw";
 		case 4: return "Soft LCD";
-		default: return "Authentic GBA";
+		default: return "Original GBA";
 	}
 }
 

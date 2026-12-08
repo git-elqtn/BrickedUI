@@ -1,10 +1,20 @@
 /*
- * BrickedUI — Backlit GBA SP (AGS-101) LCD Shader (Physical-Pixel-Locked 4x4 Grid)
- * Brighter, punchy backlit TFT with 100% uniform, crisp thicker gridlines at any scale.
+ * BrickedUI GBA LCD: Backlit (AGS-101)
+ *
+ * The later GBA SP model with a real backlight: near-black blacks, much
+ * fuller colour than the original screen but still slightly cool and softer
+ * than modern panels, and a dark grid between pixels. No reflector, so no
+ * pixel shadow.
+ *
+ * The pixel grid follows the GAME's pixels, not the screen's: every screen
+ * pixel works out which GBA pixel it shows and whether it is that pixel's
+ * last column/row. So each GBA pixel gets exactly one gap line at integer
+ * 4x, at full-width (about 4.27x, cells 4 or 5 screen pixels wide) and when
+ * stretched, with no drifting or doubled lines.
  */
-
-#pragma parameter SP_GRID_OPACITY "LCD Gridline Opacity" 0.48 0.00 1.00 0.02
-#pragma parameter SP_GRID_BEVEL "LCD Gridline Thickness" 0.24 0.00 0.70 0.02
+#pragma parameter SP_BRIGHT "Brightness" 1.0 0.6 1.4 0.02
+#pragma parameter SP_GRID "Pixel gap strength" 0.45 0.0 1.0 0.05
+#pragma parameter SP_COLOR "Colour correction" 0.55 0.0 1.0 0.05
 
 #if defined(VERTEX)
 
@@ -24,18 +34,13 @@
 
 COMPAT_ATTRIBUTE vec4 VertexCoord;
 COMPAT_ATTRIBUTE vec4 TexCoord;
-COMPAT_VARYING vec2 pixel;
-COMPAT_VARYING vec2 invscale;
+COMPAT_VARYING vec2 vTex;
 
 uniform mat4 MVPMatrix;
-uniform COMPAT_PRECISION vec2 OutputSize;
-uniform COMPAT_PRECISION vec2 TextureSize;
-uniform COMPAT_PRECISION vec2 InputSize;
 
 void main() {
     gl_Position = MVPMatrix * VertexCoord;
-    pixel = TexCoord.xy * OutputSize * TextureSize / InputSize;
-    invscale = InputSize / OutputSize;
+    vTex = TexCoord.xy;
 }
 
 #elif defined(FRAGMENT)
@@ -59,46 +64,49 @@ precision highp float;
 
 uniform sampler2D Texture;
 uniform COMPAT_PRECISION vec2 TextureSize;
+uniform COMPAT_PRECISION vec2 OutputSize;
 
 #ifdef PARAMETER_UNIFORM
-uniform COMPAT_PRECISION float SP_GRID_OPACITY;
-uniform COMPAT_PRECISION float SP_GRID_BEVEL;
+uniform COMPAT_PRECISION float SP_BRIGHT;
+uniform COMPAT_PRECISION float SP_GRID;
+uniform COMPAT_PRECISION float SP_COLOR;
 #else
-#define SP_GRID_OPACITY 0.48
-#define SP_GRID_BEVEL 0.24
+#define SP_BRIGHT 1.0
+#define SP_GRID 0.45
+#define SP_COLOR 0.55
 #endif
 
-COMPAT_VARYING vec2 pixel;
-COMPAT_VARYING vec2 invscale;
+COMPAT_VARYING vec2 vTex;
+
+vec3 texel(vec2 cell) {
+    return COMPAT_TEXTURE(Texture, (cell + 0.5) / TextureSize).rgb;
+}
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 void main() {
-    vec2 p0 = (pixel - 0.5) * invscale;
-    vec2 p1 = (pixel + 0.5) * invscale;
-    vec2 t0 = floor(p0);
-    vec2 t1 = floor(p1);
-    vec2 frac_cross = clamp((p1 - t1) / max(invscale, vec2(0.0001)), 0.0, 1.0);
-    vec2 blend_w = mix(vec2(0.0), frac_cross, step(t0 + 0.5, t1));
-    vec3 curr = COMPAT_TEXTURE(Texture, (t0 + 0.5 + blend_w) / TextureSize).rgb;
+    // position in GBA pixels, and how many GBA pixels one screen pixel covers
+    vec2 pos  = vTex * TextureSize;
+    vec2 stp  = TextureSize / max(OutputSize, vec2(1.0));
+    vec2 cell = floor(pos);
 
-    // Physical-pixel-locked 4x4 LCD grid (100% uniform on Full Width & Native 4x)
-    vec2 cell = mod(floor(gl_FragCoord.xy), 4.0);
-    vec2 is_core = step(cell, vec2(0.5));
-    vec2 is_bevel = step(vec2(2.5), cell);
-    vec2 axis_dark = clamp(is_core * SP_GRID_OPACITY + is_bevel * (SP_GRID_OPACITY * SP_GRID_BEVEL), 0.0, 0.90);
-    vec2 axis_light = 1.0 - axis_dark;
-    float grid_factor = axis_light.x * axis_light.y;
+    // screen up = +y in texture space here (top of the quad has v = 1)
+    float last_col  = step(cell.x + 0.5, floor(pos.x + stp.x));   // right-most screen column of this GBA pixel
+    float last_row  = step(floor(pos.y - stp.y) + 0.5, cell.y);   // bottom screen row
+    float first_col = step(floor(pos.x - stp.x) + 0.5, cell.x);   // left-most column
+    float first_row = step(cell.y + 0.5, floor(pos.y + stp.y));   // top row
+    float gap = max(last_col, last_row);
 
-    // Bright backlit AGS-101 response (punchier & brighter than AGB-001)
-    vec3 lin = pow(max(curr, vec3(0.0)), vec3(2.12));
-    mat3 sp101_mat = mat3(
-        0.950, 0.030, 0.035,
-        0.045, 0.920, 0.035,
-        0.005, 0.050, 0.930
-    );
-    lin = clamp(sp101_mat * lin, 0.0, 1.0);
+    vec3 src = texel(cell);
 
-    vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
-    srgb = clamp(srgb * 1.16, 0.0, 1.0);
-    FragColor = vec4(srgb * grid_factor, 1.0);
+    vec3 lin = pow(src, vec3(2.2));
+    // half-way between the raw colours and the GBA colour profile, slightly cool
+    mat3 gba = mat3( 0.82,  0.125, 0.195,
+                     0.24,  0.665, 0.075,
+                    -0.06,  0.21,  0.73);
+    lin = clamp(mix(lin, gba * lin, SP_COLOR), 0.0, 1.0);
+    vec3 col = vec3(0.006, 0.006, 0.008) + lin * vec3(0.96, 0.97, 1.0);
+    col = mix(col, col * 0.30, gap * SP_GRID);
+    FragColor = vec4(pow(clamp(col * SP_BRIGHT, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }
 #endif

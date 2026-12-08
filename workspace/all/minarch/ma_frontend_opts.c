@@ -50,11 +50,11 @@ static int MenuList_freeItems(MenuList* list, int i) {
 #define BRICKED_FF_PREFS_FILE      SHARED_USERDATA_PATH "/.minui/bricked_ff.txt"
 #define BRICKED_PRESET_COUNT       5
 
-static int bricked_display_preset = 0; // 0=Authentic GBA, 1=Backlit SP-101, 2=Vivid IPS, 3=Sharp Raw, 4=Soft LCD
+static int bricked_display_preset = 0; // 0=Original GBA (no light), 1=Backlit SP, 2=Vivid, 3=Sharp Raw, 4=Soft LCD
 static char* bricked_preset_labels[] = {
-	"Authentic GBA",
-	"Backlit SP-101",
-	"Vivid IPS",
+	"Original GBA",
+	"Backlit SP",
+	"Vivid",
 	"Sharp Raw",
 	"Soft LCD",
 	NULL

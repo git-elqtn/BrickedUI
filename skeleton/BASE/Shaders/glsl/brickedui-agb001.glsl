@@ -1,14 +1,25 @@
 /*
- * BrickedUI — Authentic GBA LCD Shader (AGB-001 Color + Physical-Pixel-Locked 4x4 Grid)
- * Locks the LCD matrix to exact 1:1 physical screen pixels (like Soft LCD's grid-4),
- * with a thicker crisp core + bevel shoulder so every line is 100% equal and sharp
- * on both Full Width (1024x682) and Native 4x (960x640).
+ * BrickedUI GBA LCD: Original (AGB-001, no light)
+ *
+ * The first GBA had no light: room light passes through the liquid-crystal
+ * layer, bounces off a reflector behind it and comes back. Colours use
+ * Pokefan531's measured GBA colour profile (libretro gba-color); black is a grey-olive because the
+ * reflector always shows; the gaps between pixels show the reflector too, so
+ * they look lighter than dark pixels and darker than bright ones; and because
+ * the pixel layer sits above the reflector, each pixel casts a faint shadow
+ * down and to the right.
+ *
+ * The pixel grid follows the GAME's pixels, not the screen's: every screen
+ * pixel works out which GBA pixel it shows and whether it is that pixel's
+ * last column/row. So each GBA pixel gets exactly one gap line at integer
+ * 4x, at full-width (about 4.27x, cells 4 or 5 screen pixels wide) and when
+ * stretched, with no drifting or doubled lines.
  */
-
-#pragma parameter AGB_GAMMA "GBA Native Gamma" 2.40 1.80 3.00 0.05
-#pragma parameter AGB_GRID_OPACITY "LCD Gridline Opacity" 0.64 0.00 1.00 0.02
-#pragma parameter AGB_GRID_BEVEL "LCD Gridline Thickness" 0.30 0.00 0.70 0.02
-#pragma parameter AGB_COLOR "GBA Color Correction" 0.85 0.00 1.00 0.05
+#pragma parameter AGB_BRIGHT "Brightness" 1.0 0.6 1.4 0.02
+#pragma parameter AGB_DARKEN "Darken (profile)" 1.0 -0.25 1.0 0.05
+#pragma parameter AGB_GRID "Pixel gap strength" 0.8 0.0 1.0 0.05
+#pragma parameter AGB_SHADOW "Pixel shadow" 0.55 0.0 1.0 0.05
+#pragma parameter AGB_AMBIENT "Room light falloff" 0.1 0.0 0.4 0.02
 
 #if defined(VERTEX)
 
@@ -28,18 +39,13 @@
 
 COMPAT_ATTRIBUTE vec4 VertexCoord;
 COMPAT_ATTRIBUTE vec4 TexCoord;
-COMPAT_VARYING vec2 pixel;
-COMPAT_VARYING vec2 invscale;
+COMPAT_VARYING vec2 vTex;
 
 uniform mat4 MVPMatrix;
-uniform COMPAT_PRECISION vec2 OutputSize;
-uniform COMPAT_PRECISION vec2 TextureSize;
-uniform COMPAT_PRECISION vec2 InputSize;
 
 void main() {
     gl_Position = MVPMatrix * VertexCoord;
-    pixel = TexCoord.xy * OutputSize * TextureSize / InputSize;
-    invscale = InputSize / OutputSize;
+    vTex = TexCoord.xy;
 }
 
 #elif defined(FRAGMENT)
@@ -63,53 +69,74 @@ precision highp float;
 
 uniform sampler2D Texture;
 uniform COMPAT_PRECISION vec2 TextureSize;
+uniform COMPAT_PRECISION vec2 OutputSize;
 
 #ifdef PARAMETER_UNIFORM
-uniform COMPAT_PRECISION float AGB_GAMMA;
-uniform COMPAT_PRECISION float AGB_GRID_OPACITY;
-uniform COMPAT_PRECISION float AGB_GRID_BEVEL;
-uniform COMPAT_PRECISION float AGB_COLOR;
+uniform COMPAT_PRECISION float AGB_BRIGHT;
+uniform COMPAT_PRECISION float AGB_DARKEN;
+uniform COMPAT_PRECISION float AGB_GRID;
+uniform COMPAT_PRECISION float AGB_SHADOW;
+uniform COMPAT_PRECISION float AGB_AMBIENT;
 #else
-#define AGB_GAMMA 2.40
-#define AGB_GRID_OPACITY 0.64
-#define AGB_GRID_BEVEL 0.30
-#define AGB_COLOR 0.85
+#define AGB_BRIGHT 1.0
+#define AGB_DARKEN 1.0
+#define AGB_GRID 0.8
+#define AGB_SHADOW 0.55
+#define AGB_AMBIENT 0.1
 #endif
 
-COMPAT_VARYING vec2 pixel;
-COMPAT_VARYING vec2 invscale;
+COMPAT_VARYING vec2 vTex;
+
+vec3 texel(vec2 cell) {
+    return COMPAT_TEXTURE(Texture, (cell + 0.5) / TextureSize).rgb;
+}
+
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 
 void main() {
-    // Shimmer-free sharp-bilinear texel sampling (crisp sprites at Full Width & Native 4x)
-    vec2 p0 = (pixel - 0.5) * invscale;
-    vec2 p1 = (pixel + 0.5) * invscale;
-    vec2 t0 = floor(p0);
-    vec2 t1 = floor(p1);
-    vec2 frac_cross = clamp((p1 - t1) / max(invscale, vec2(0.0001)), 0.0, 1.0);
-    vec2 blend_w = mix(vec2(0.0), frac_cross, step(t0 + 0.5, t1));
-    vec3 curr = COMPAT_TEXTURE(Texture, (t0 + 0.5 + blend_w) / TextureSize).rgb;
+    // position in GBA pixels, and how many GBA pixels one screen pixel covers
+    vec2 pos  = vTex * TextureSize;
+    vec2 stp  = TextureSize / max(OutputSize, vec2(1.0));
+    vec2 cell = floor(pos);
 
-    // Physical-pixel-locked 4x4 LCD grid (100% equal thickness, zero blur/moire at any scale)
-    // cell==0 is the crisp dark core; cell==3 adds a subtle shoulder for slightly thicker lines
-    vec2 cell = mod(floor(gl_FragCoord.xy), 4.0);
-    vec2 is_core = step(cell, vec2(0.5));
-    vec2 is_bevel = step(vec2(2.5), cell);
-    vec2 axis_dark = clamp(is_core * AGB_GRID_OPACITY + is_bevel * (AGB_GRID_OPACITY * AGB_GRID_BEVEL), 0.0, 0.92);
-    vec2 axis_light = 1.0 - axis_dark;
-    float grid_factor = axis_light.x * axis_light.y;
+    // screen up = +y in texture space here (top of the quad has v = 1)
+    float last_col  = step(cell.x + 0.5, floor(pos.x + stp.x));   // right-most screen column of this GBA pixel
+    float last_row  = step(floor(pos.y - stp.y) + 0.5, cell.y);   // bottom screen row
+    float first_col = step(floor(pos.x - stp.x) + 0.5, cell.x);   // left-most column
+    float first_row = step(cell.y + 0.5, floor(pos.y + stp.y));   // top row
+    float gap = max(last_col, last_row);
 
-    // Authentic warm AGB-001 color response
-    vec3 lin = pow(max(curr, vec3(0.0)), vec3(AGB_GAMMA));
-    mat3 agb_mat = mat3(
-         0.845, 0.090, 0.160,
-         0.170, 0.680, 0.085,
-        -0.015, 0.230, 0.755
-    );
-    vec3 gba_lin = clamp(agb_mat * lin, 0.0, 1.0);
-    lin = mix(lin, gba_lin, AGB_COLOR);
+    vec3 src = texel(cell);
 
-    vec3 srgb = pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2));
-    srgb = clamp(srgb * 1.15, 0.0, 1.0);
-    FragColor = vec4(srgb * grid_factor, 1.0);
+    // GBA colour response: Pokefan531's measured profile (libretro gba-color):
+    // target gamma 2.2 + darken, luminance 0.94, colour-bleed matrix
+    float g_in = 2.2 + AGB_DARKEN;
+    vec3 lin = pow(src, vec3(g_in));
+    mat3 gba = mat3( 0.82,  0.125, 0.195,
+                     0.24,  0.665, 0.075,
+                    -0.06,  0.21,  0.73);
+    lin = clamp(gba * clamp(lin * 0.94, 0.0, 1.0), 0.0, 1.0);
+
+    // reflective panel: the reflector always shows, so black is a grey-olive,
+    // and white is slightly warm
+    vec3 blk = vec3(0.022, 0.025, 0.018);
+    vec3 wht = vec3(0.92, 0.93, 0.86);
+    vec3 col = blk + lin * (wht - blk);
+
+    // shadow cast by the pixel up-left onto this pixel's first column/row
+    float l = luma(lin);
+    float sh_l = max(0.0, l - luma(pow(texel(cell - vec2(1.0, 0.0)), vec3(g_in)))) * first_col;
+    float sh_u = max(0.0, l - luma(pow(texel(cell + vec2(0.0, 1.0)), vec3(g_in)))) * first_row;
+    col *= 1.0 - AGB_SHADOW * 0.55 * max(sh_l, sh_u);
+
+    // gaps: the reflector shows through, darkened by this pixel's own shadow
+    vec3 refl = blk * 1.9 + vec3(0.018, 0.019, 0.014);
+    vec3 gap_col = mix(refl, col, 0.30) * (1.0 - AGB_SHADOW * 0.35 * (1.0 - l));
+    col = mix(col, gap_col, gap * AGB_GRID);
+
+    // room light: a little brighter at the top of the screen
+    col *= 1.0 + AGB_AMBIENT * (vTex.y - 0.5);
+
+    FragColor = vec4(pow(clamp(col * AGB_BRIGHT, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }
 #endif
