@@ -1578,6 +1578,12 @@ static void openRom(char* path, char* last) {
 			int paused_in_ram = Minarch_launchOrResume(&screen, core_path, sd_path, emu_name, pass_slot);
 			BRK_timing("back in nextui");
 			bricked_log_home_frame = 1;
+			// in-game "game switcher" shortcut (MENU+SELECT): open BrickedUI's switcher on return
+			if (exists(GAME_SWITCHER_PERSIST_PATH)) {
+				unlink(GAME_SWITCHER_PERSIST_PATH);
+				bricked_switcher_open = 1;
+				bricked_switcher_idx = 0;
+			}
 			system("gametimectl.elf stop_all >/dev/null 2>&1 &");
 
 			if (paused_in_ram) {
@@ -3571,9 +3577,11 @@ int main (int argc, char *argv[]) {
 	int currentScreen = SCREEN_GAMELIST;
 
 	if(exists(GAME_SWITCHER_PERSIST_PATH)) {
-		// consider this "consumed", dont bring up the switcher next time we regularly exit a game
+		// consider this "consumed", dont bring up the switcher next time we regularly exit a game.
+		// BrickedUI has its own card-style switcher; never fall back to the stock one.
 		unlink(GAME_SWITCHER_PERSIST_PATH);
-		currentScreen = SCREEN_GAMESWITCHER;
+		bricked_switcher_open = 1;
+		bricked_switcher_idx = 0;
 	}
 	loadBrickedSuspended();
 

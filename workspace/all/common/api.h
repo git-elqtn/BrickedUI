@@ -1000,6 +1000,7 @@ typedef struct {
 	void (*syncLED)(uint32_t accent_rgb, int has_paused_game, int battery_pct);
 	void (*forceSyncLED)(void);
 	void (*invalidateBezel)(void);
+	void (*renderStatusMessage)(SDL_Surface* target, const char* message); // full-screen themed message, no buttons
 } BrickedPlatformHooks;
 extern BrickedPlatformHooks bricked_hooks;
 

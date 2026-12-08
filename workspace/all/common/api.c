@@ -4488,7 +4488,10 @@ void PWR_powerOff(int reboot)
 
 		PLAT_clearLayers(0);
 		PLAT_clearAll();
-		GFX_blitMessage(font.large, msg, gfx.screen, &(SDL_Rect){0, 0, gfx.screen->w, gfx.screen->h}); //, NULL);
+		if (bricked_hooks.renderStatusMessage && gfx.screen->w == FIXED_WIDTH && gfx.screen->h == FIXED_HEIGHT)
+			bricked_hooks.renderStatusMessage(gfx.screen, msg);
+		else
+			GFX_blitMessage(font.large, msg, gfx.screen, &(SDL_Rect){0, 0, gfx.screen->w, gfx.screen->h}); //, NULL);
 		GFX_flip(gfx.screen);
 
 		system("killall -TERM keymon.elf");

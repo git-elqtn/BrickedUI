@@ -556,6 +556,32 @@ static void drawSculptedFrame(SDL_Surface* s, int x, int y, int w, int h, uint32
 	fillRect(s, x + w - 4, y + h - 4, 1, 1, shade);
 }
 
+// ---------------------------------------------------------------------------
+// One panel style for every BrickedUI window (Settings, pause menu, save
+// states, options, messages, power, scraper): the same sculpted frame, a dark
+// header with a 1px accent stripe, the same selection row and the same dim
+// behind it. In-game panels pass the game's colour as accent, system panels
+// pass the theme accent.
+// ---------------------------------------------------------------------------
+#define BRK_DIM_COLOR 0x0E1116
+#define BRK_DIM_ALPHA 156
+#define BRK_HEADER_H  14
+
+static void drawPanel240(SDL_Surface* s, int x, int y, int w, int h, const char* title, uint32_t accent) {
+	const BrickedTheme* th = &THEMES[cur_theme];
+	pxNotchedRect(s, x + 2, y + 2, w, h, 0x06080A);          // drop shadow
+	drawSculptedFrame(s, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
+	fillRect(s, x + 2, y + 2, w - 4, BRK_HEADER_H, th->ink);
+	fillRect(s, x + 2, y + 2 + BRK_HEADER_H, w - 4, 1, accent);
+	if (title && title[0]) drawVWFClipped(s, title, x + 7, y + 5, w - 70, 0xFFFFFF, 1);
+}
+
+static void drawSelRow240(SDL_Surface* s, int x, int y, int w, int h, uint32_t accent) {
+	const BrickedTheme* th = &THEMES[cur_theme];
+	pxNotchedRect(s, x, y, w, h, th->floor);
+	fillRect(s, x + 1, y + 2, 2, h - 4, accent);
+}
+
 static void drawMiniCartIcon(SDL_Surface* s, int x, int y, uint32_t shellCol, uint32_t lipCol, int active) {
 	fillRect(s, x, y, 9, 9, 0x1C2026);
 	fillRect(s, x + 1, y + 1, 7, 7, shellCol);
@@ -1604,10 +1630,9 @@ static void drawSaveStateSheet240(SDL_Surface* s, const char* emu_name, const ch
 	const BrickedTheme* th = &THEMES[cur_theme];
 	slots_slide += (1.0f - slots_slide) * 0.30f;
 	if (slots_slide > 0.99f) slots_slide = 1.0f;
-	blendRect(s, 0, 17, 240, 129, 0x12161C, 138);
+	blendRect(s, 0, 17, 240, 129, BRK_DIM_COLOR, (uint8_t)(BRK_DIM_ALPHA * slots_slide));
 	int x = 6, y = 18 + (int)((1.0f - slots_slide) * 128.0f), w = 228, h = 125;
-	drawSculptedFrame(s, x, y, w, h, mood, th->bar, 0xFFFFFF, th->floorLine);
-	fillRect(s, x + 2, y + 2, w - 4, 13, mood);
+	drawPanel240(s, x, y, w, h, NULL, mood);
 
 	char hdr[96];
 	snprintf(hdr, sizeof(hdr), "%s * %s", title ? title : (rom_file ? rom_file : "Game"),
@@ -1916,9 +1941,9 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 	if (fabsf((float)cfg->tab - cfg->tab_anim) < 0.02f) cfg->tab_anim = (float)cfg->tab;
 	else cfg_animating = 1;
 
-	blendRect(s, 0, 0, 240, 146, 0x12161C, 124);
+	blendRect(s, 0, 0, 240, 146, BRK_DIM_COLOR, (uint8_t)(BRK_DIM_ALPHA * cfg->slide));
 	int x = 8, y = 16 + (int)((1.0f - cfg->slide) * 140.0f), w = 224, h = 126;
-	drawSculptedFrame(s, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
+	drawPanel240(s, x, y, w, h, NULL, th->accent);
 	fillRect(s, x + 2, y + 2, w - 4, 15, th->ink);
 
 	// Sub-mode 2: Inline 240x160 On-Screen Pixel Keyboard (Wi-Fi Password & RA Account)
@@ -2866,24 +2891,23 @@ void BrickedUI_renderPauseMenu(SDL_Surface* target,
 		SDL_Rect dst = { pad, py, 240 - pad * 2, 160 - py * 2 };
 		SDL_BlitScaled(game_frame, NULL, gba_fb, &dst);
 	}
-	blendRect(gba_fb, 0, 0, 240, 160, 0x0E1116, (uint8_t)(slide_t * 184.0f));
+	blendRect(gba_fb, 0, 0, 240, 160, BRK_DIM_COLOR, (uint8_t)(slide_t * (BRK_DIM_ALPHA + 20)));
 
 	int x = 10, y = 8 + (int)((1.0f - ep) * 110.0f), w = 220, h = 134;
-	drawSculptedFrame(gba_fb, x, y, w, h, mood, th->bar, 0xFFFFFF, th->floorLine);
-	fillRect(gba_fb, x + 2, y + 2, w - 4, 13, mood);
+	drawPanel240(gba_fb, x, y, w, h, NULL, mood);
 	char hdr[96];
-	snprintf(hdr, sizeof(hdr), "%s * Pause Menu", (rom_title && rom_title[0]) ? rom_title : "Game");
+	snprintf(hdr, sizeof(hdr), "%s * Paused", (rom_title && rom_title[0]) ? rom_title : "Game");
 	drawVWFClipped(gba_fb, hdr, x + 7, y + 5, 204, 0xFFFFFF, 1);
 
 	int stride = (item_count > 6) ? 14 : 18;
 	for (int i = 0; i < item_count; i++) {
 		int ry = y + 20 + i * stride;
 		int sel = (i == selected);
-		if (sel) pxNotchedRect(gba_fb, x + 5, ry - 2, 138, stride - 3, mood);
-		drawVWFClipped(gba_fb, labels[i] ? labels[i] : "", x + 9, ry + 1, 102, sel ? 0xFFFFFF : th->ink, sel);
+		if (sel) drawSelRow240(gba_fb, x + 5, ry - 2, 138, stride - 3, mood);
+		drawVWFClipped(gba_fb, labels[i] ? labels[i] : "", x + 11, ry + 1, 100, sel ? mood : th->ink, sel);
 		if (badges && badges[i] && badges[i][0]) {
 			int bw = measureVWF(badges[i], 1);
-			drawVWF(gba_fb, badges[i], x + 139 - bw, ry + 1, sel ? 0xE8FFF2 : th->muted, 1);
+			drawVWF(gba_fb, badges[i], x + 139 - bw, ry + 1, sel ? mood : th->muted, 1);
 		}
 	}
 
@@ -2946,9 +2970,7 @@ void BrickedUI_renderOptionsList(SDL_Surface* target,
 	drawHardwareBg(gba_fb, mood, moodLight, 0);
 
 	int x = 8, y = 7 + (int)((1.0f - opts_slide) * 90.0f), w = 224, h = 135;
-	drawSculptedFrame(gba_fb, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
-	fillRect(gba_fb, x + 2, y + 2, w - 4, 14, th->ink);
-	drawVWFClipped(gba_fb, (title && title[0]) ? title : "Options", x + 8, y + 5, 160, 0xFFFFFF, 1);
+	drawPanel240(gba_fb, x, y, w, h, (title && title[0]) ? title : "Options", th->accent);
 	char cnt[16];
 	snprintf(cnt, sizeof(cnt), "%d/%d", count > 0 ? (selected + 1) : 0, count);
 	int cw = measureVWF(cnt, 0);
@@ -3025,10 +3047,7 @@ void BrickedUI_renderMessageBox(SDL_Surface* target,
 	drawHardwareBg(gba_fb, mood, moodLight, 0);
 
 	int x = 18, y = 26, w = 204, h = 98;
-	pxNotchedRect(gba_fb, x + 2, y + 2, w, h, th->shadow);
-	drawSculptedFrame(gba_fb, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
-	fillRect(gba_fb, x + 2, y + 2, w - 4, 14, mood);
-	drawVWFClipped(gba_fb, (title && title[0]) ? title : "BrickedUI", x + 8, y + 5, w - 16, 0xFFFFFF, 1);
+	drawPanel240(gba_fb, x, y, w, h, (title && title[0]) ? title : "BrickedUI", th->accent);
 
 	const char* p = message ? message : "";
 	int ly = y + 23;
@@ -3061,11 +3080,18 @@ void BrickedUI_renderMessageBox(SDL_Surface* target,
 		ly += 11;
 	}
 
-	const char* mk[] = { (btn_key && btn_key[0]) ? btn_key : "A" };
-	const char* ml[] = { (btn_label && btn_label[0]) ? btn_label : "OK" };
-	drawBottomBar(gba_fb, mk, ml, 1, mood, 0);
+	if (btn_key) { // NULL btn_key: status card with no button (eg. "Powering off")
+		const char* mk[] = { btn_key[0] ? btn_key : "A" };
+		const char* ml[] = { (btn_label && btn_label[0]) ? btn_label : "OK" };
+		drawBottomBar(gba_fb, mk, ml, 1, mood, 0);
+	}
 	drawHudOverlay240(gba_fb);
 	present240x160(target);
+}
+
+static void BrickedUI_renderStatusMessage(SDL_Surface* target, const char* message) {
+	BrickedUI_invalidateBezel();
+	BrickedUI_renderMessageBox(target, "BrickedUI", message, NULL, NULL);
 }
 
 // ---------------------------------------------------------------------------
@@ -3079,10 +3105,7 @@ void BrickedUI_renderPowerModal(SDL_Surface* target, int selected) {
 	const BrickedTheme* th = &THEMES[cur_theme];
 	fillRect(gba_fb, 0, 0, 240, 160, 0x0E1116);
 	int x = 22, y = 26, w = 196, h = 98;
-	pxNotchedRect(gba_fb, x + 2, y + 2, w, h, 0x06080A);
-	drawSculptedFrame(gba_fb, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
-	fillRect(gba_fb, x + 2, y + 2, w - 4, 15, th->ink);
-	drawVWF(gba_fb, "Power Options", x + 8, y + 6, 0xFFFFFF, 1);
+	drawPanel240(gba_fb, x, y, w, h, "Power Options", th->accent);
 
 	const char* opts[3] = { "Sleep", "Restart", "Shutdown" };
 	const char* subs[3] = { "Deep Sleep", "Reboot System", "Power Off" };
@@ -3223,10 +3246,7 @@ void BrickedUI_renderScraper(SDL_Surface* target,
 	drawHardwareBg(gba_fb, mood, moodLight, 0);
 
 	int x = 8, y = 8, w = 224, h = 132;
-	pxNotchedRect(gba_fb, x + 2, y + 2, w, h, th->shadow);
-	drawSculptedFrame(gba_fb, x, y, w, h, th->ink, th->bar, 0xFFFFFF, th->floorLine);
-	fillRect(gba_fb, x + 2, y + 2, w - 4, 15, th->ink);
-	drawVWF(gba_fb, "Scan & Scrape", x + 8, y + 6, 0xFFFFFF, 1);
+	drawPanel240(gba_fb, x, y, w, h, "Scan & Scrape", th->accent);
 
 	char prog_s[24];
 	snprintf(prog_s, sizeof(prog_s), "%d/%d", done, total);
@@ -3377,4 +3397,5 @@ __attribute__((constructor)) static void BrickedUI_registerPlatformHooks(void) {
 	bricked_hooks.syncLED = BrickedUI_syncLED;
 	bricked_hooks.forceSyncLED = BrickedUI_forceSyncLED;
 	bricked_hooks.invalidateBezel = BrickedUI_invalidateBezel;
+	bricked_hooks.renderStatusMessage = BrickedUI_renderStatusMessage;
 }
