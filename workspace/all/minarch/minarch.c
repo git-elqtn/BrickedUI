@@ -132,6 +132,56 @@ void hdmimon(void) {
 #define PWR_UPDATE_FREQ 5
 #define PWR_UPDATE_FREQ_INGAME 20
 
+// GBA bezels leave a fixed top margin for the picture; everything else is centred.
+static void applyScreenOffsets(int set_x) {
+	int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
+	if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
+	else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
+	else cfg_screeny = 64;
+	if (set_x) GFX_setOffsetX(cfg_screenx);
+	GFX_setOffsetY(cfg_screeny);
+}
+
+// Shows the BrickedUI volume/brightness HUD (or regular notifications) on the
+// top layer for 1.8 s after either value changes.
+static void updateLiveHud(uint32_t now_ms) {
+	static int last_volume = -1;
+	static int last_brightness = -1;
+	static int live_hud_mode = 0;
+	static uint32_t live_hud_until = 0;
+
+	int cur_volume = GetVolume();
+	int cur_brightness = GetBrightness();
+	if (last_volume == -1) {
+		last_volume = cur_volume;
+		last_brightness = cur_brightness;
+	} else {
+		if (cur_brightness != last_brightness) {
+			last_brightness = cur_brightness;
+			live_hud_mode = 1;
+			live_hud_until = now_ms + 1800;
+		}
+		if (cur_volume != last_volume) {
+			last_volume = cur_volume;
+			live_hud_mode = 2;
+			live_hud_until = now_ms + 1800;
+		}
+	}
+	if (live_hud_mode && now_ms >= live_hud_until) live_hud_mode = 0;
+	if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume, fast_forward, max_ff_speed + 1, rewinding)) {
+		Notification_renderToLayer(5);
+	}
+}
+
+// Ambient lights / LED cues follow the game's accent colour; refreshed every 500 ms.
+static void syncGameLEDs(uint32_t now_ms, uint32_t* last_sync_ms) {
+	if (*last_sync_ms != 0 && now_ms - *last_sync_ms < 500) return;
+	*last_sync_ms = now_ms;
+	int is_chg = 0, bat_pct = 100;
+	PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
+	BrickedUI_syncLED(BrickedUI_getGameAccentColor(game.name), 0, bat_pct);
+}
+
 #ifndef BRICKED_EMBEDDED_MINARCH
 
 int main(int argc , char* argv[]) {
@@ -258,13 +308,7 @@ int main(int argc , char* argv[]) {
 	Config_readOptions();
 	applyShaderSettings();
 	BrickedDisplay_loadGamePrefs();
-	{
-		int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-		if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
-		else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
-		else cfg_screeny = 64;
-		GFX_setOffsetY(cfg_screeny);
-	}
+	applyScreenOffsets(0);
 	int rewind_initialized = Rewind_init(core.serialize_size ? core.serialize_size() : 0);
 	rewind_init_ready = 1;  // Mark setup as attempted, even if rewind init failed, so option changes can retry it later.
 	if (rewind_initialized && core.serialize_size) Rewind_on_state_change();
@@ -292,43 +336,10 @@ int main(int argc , char* argv[]) {
 		Notification_update(now_ms);
 		
 		// Poll for volume/brightness changes and render Hammer Metal Layer-5 HUD + Micro-Toasts
-		{
-			static int last_volume = -1;
-			static int last_brightness = -1;
-			static int live_hud_mode = 0;
-			static uint32_t live_hud_until = 0;
-			
-			int cur_volume = GetVolume();
-			int cur_brightness = GetBrightness();
-			
-			if (last_volume == -1) {
-				last_volume = cur_volume;
-				last_brightness = cur_brightness;
-			} else {
-				if (cur_brightness != last_brightness) {
-					last_brightness = cur_brightness;
-					live_hud_mode = 1;
-					live_hud_until = now_ms + 1800;
-				}
-				if (cur_volume != last_volume) {
-					last_volume = cur_volume;
-					live_hud_mode = 2;
-					live_hud_until = now_ms + 1800;
-				}
-			}
-			if (live_hud_mode && now_ms >= live_hud_until) live_hud_mode = 0;
-			if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume, fast_forward, max_ff_speed + 1, rewinding)) {
-				Notification_renderToLayer(5);
-			}
-		}
+		updateLiveHud(now_ms);
 
 		// Sync persistent per-zone Ambient Lights + LED cues every 500ms
-		if (last_led_sync_ms == 0 || now_ms - last_led_sync_ms >= 500) {
-			last_led_sync_ms = now_ms;
-			int is_chg = 0, bat_pct = 100;
-			PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
-			BrickedUI_syncLED(BrickedUI_getGameAccentColor(game.name), 0, bat_pct);
-		}
+		syncGameLEDs(now_ms, &last_led_sync_ms);
 
 		if (has_pending_opt_change) {
 			has_pending_opt_change = 0;
@@ -580,14 +591,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		} else {
 			GFX_resetShaders();
 		}
-		{
-			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-			if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
-			else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
-			else cfg_screeny = 64;
-			GFX_setOffsetX(cfg_screenx);
-			GFX_setOffsetY(cfg_screeny);
-		}
+		applyScreenOffsets(1);
 		Video_resetFade(1); // 1-frame instant resume, zero fade delay
 
 		if (minarch_audio_paused) {
@@ -710,14 +714,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		BRK_timing("shaders + display prefs");
 		last_applied_bezel = BrickedUI_getBezelStyle();
 		last_applied_preset = BrickedUI_getDisplayPreset();
-		{
-			int is_gba = (exactMatch((char*)core.tag, "GBA") || exactMatch((char*)core.tag, "MGBA"));
-			if (is_gba && screen_scaling == SCALE_ASPECT) cfg_screeny = 107;
-			else if (is_gba && screen_scaling == SCALE_NATIVE) cfg_screeny = 112;
-			else cfg_screeny = 64;
-			GFX_setOffsetX(cfg_screenx);
-			GFX_setOffsetY(cfg_screeny);
-		}
+		applyScreenOffsets(1);
 		// with a launch card on screen we crossfade from it instead of fading up from black
 		Video_resetFade(BrickedUI_hasHandoffCard() ? 1 : 0);
 
@@ -757,45 +754,12 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 			RTC_write();
 		}
 
-		{
-			static int last_volume = -1;
-			static int last_brightness = -1;
-			static int live_hud_mode = 0;
-			static uint32_t live_hud_until = 0;
-
-			int cur_volume = GetVolume();
-			int cur_brightness = GetBrightness();
-
-			if (last_volume == -1) {
-				last_volume = cur_volume;
-				last_brightness = cur_brightness;
-			} else {
-				if (cur_brightness != last_brightness) {
-					last_brightness = cur_brightness;
-					live_hud_mode = 1;
-					live_hud_until = now_ms + 1800;
-				}
-				if (cur_volume != last_volume) {
-					last_volume = cur_volume;
-					live_hud_mode = 2;
-					live_hud_until = now_ms + 1800;
-				}
-			}
-			if (live_hud_mode && now_ms >= live_hud_until) live_hud_mode = 0;
-			if (!BrickedUI_renderLiveOverlayLayer(5, live_hud_mode, cur_brightness, cur_volume, fast_forward, max_ff_speed + 1, rewinding)) {
-				Notification_renderToLayer(5);
-			}
-		}
+		updateLiveHud(now_ms);
 
 		// fade the launch card out over the first frames of the game
 		if (BrickedUI_hasHandoffCard()) BrickedUI_stepHandoffFade(handoff_frame++, 14);
 
-		if (last_led_sync_ms == 0 || now_ms - last_led_sync_ms >= 500) {
-			last_led_sync_ms = now_ms;
-			int is_chg = 0, bat_pct = 100;
-			PLAT_getBatteryStatusFine(&is_chg, &bat_pct);
-			BrickedUI_syncLED(BrickedUI_getGameAccentColor(game.name), 0, bat_pct);
-		}
+		syncGameLEDs(now_ms, &last_led_sync_ms);
 
 		if (has_pending_opt_change) {
 			has_pending_opt_change = 0;

@@ -1283,13 +1283,23 @@ static int replaceString(char *line, const char *search, const char *replace) {
    count += replaceString(sp + rLen, search, replace);
    return count;
 }
-static char* escapeSingleQuotes(char* str) {
-	// why not call replaceString directly?
-	// call points require the modified string be returned
-	// but replaceString is recursive and depends on its
-	// own return value (but does it need to?)
-	replaceString(str, "'", "'\\''");
-	return str;
+// Escapes ' for use inside a single-quoted shell argument, writing to `out`
+// (never past out_sz). The old in-place version grew strings inside fixed
+// 256-byte buffers and could overflow on names containing apostrophes.
+static const char* shellEscape(const char* in, char* out, size_t out_sz) {
+	size_t j = 0;
+	if (!out_sz) return out;
+	for (; in && *in; in++) {
+		if (*in == '\'') {
+			if (j + 4 >= out_sz) break;
+			memcpy(out + j, "'\\''", 4); j += 4;
+		} else {
+			if (j + 1 >= out_sz) break;
+			out[j++] = *in;
+		}
+	}
+	out[j] = '\0';
+	return out;
 }
 
 ///////////////////////////////////////
@@ -1373,13 +1383,12 @@ static int autoResume(void) {
 
 	// putFile(LAST_PATH, FAUX_RECENT_PATH); // saveLast() will crash here because top is NULL
 
-	char act[272];
-	sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_path));
+	char rom_q[1024], emu_q[1024], act[1100], cmd[2100];
+	shellEscape(sd_path, rom_q, sizeof(rom_q));
+	shellEscape(emu_path, emu_q, sizeof(emu_q));
+	snprintf(act, sizeof(act), "gametimectl.elf start '%s' >/dev/null 2>&1 &", rom_q);
 	system(act);
-
-	char cmd[256];
-	// dont escape sd_path again because it was already escaped for gametimectl and function modifies input str aswell
-	sprintf(cmd, "'%s' '%s'", escapeSingleQuotes(emu_path), sd_path);
+	snprintf(cmd, sizeof(cmd), "'%s' '%s'", emu_q, rom_q);
 	putInt(RESUME_SLOT_PATH, AUTO_RESUME_SLOT);
 	queueNext(cmd);
 	return 1;
@@ -1392,8 +1401,8 @@ static void openPak(char* path) {
 	BrickedUI_audioQuit();
 	saveLast(path);
 
-	char cmd[256];
-	sprintf(cmd, "'%s/launch.sh'", escapeSingleQuotes(path));
+	char path_q[1024], cmd[1100];
+	snprintf(cmd, sizeof(cmd), "'%s/launch.sh'", shellEscape(path, path_q, sizeof(path_q)));
 	queueNext(cmd);
 }
 
@@ -1425,9 +1434,8 @@ static int runFnAction(int index) {
 		saveLast(entry->path);
 	}
 
-	char cmd[256];
-	// NOTE: escapeSingleQuotes() modifies pak_path in place
-	snprintf(cmd, sizeof(cmd), "'%s/launch.sh'", escapeSingleQuotes(pak_path));
+	char pak_q[1024], cmd[1100];
+	snprintf(cmd, sizeof(cmd), "'%s/launch.sh'", shellEscape(pak_path, pak_q, sizeof(pak_q)));
 	queueNext(cmd);
 	return 1;
 }
@@ -1603,10 +1611,8 @@ static void openRom(char* path, char* last) {
 					for (int k = 0; k < 3; k++) { if (exists((char*)cands[k])) { snprintf(core_path, sizeof(core_path), "%s", cands[k]); break; } }
 				}
 			}
-			char sd_esc[256];
-			snprintf(sd_esc, sizeof(sd_esc), "%s", sd_path);
-			char act[272];
-			sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_esc));
+			char sd_q[1024], act[1100];
+			snprintf(act, sizeof(act), "gametimectl.elf start '%s' >/dev/null 2>&1 &", shellEscape(sd_path, sd_q, sizeof(sd_q)));
 			system(act);
 
 			// If resuming the live in-RAM paused game without an explicit Y-drawer slot, pass -1 for instant resume
@@ -1650,14 +1656,12 @@ static void openRom(char* path, char* last) {
 	// handing off to another process: let the launch sound finish, then free the device
 	BrickedUI_audioQuitAfterDrain(150);
 
-	// NOTE: escapeSingleQuotes() modifies the passed string
-	// so we need to save the path before we call that
-	char act[272];
-	sprintf(act, "gametimectl.elf start '%s' >/dev/null 2>&1 &", escapeSingleQuotes(sd_path));
+	char rom_q[1024], emu_q[1024], act[1100], cmd[2100];
+	shellEscape(sd_path, rom_q, sizeof(rom_q));
+	shellEscape(emu_path, emu_q, sizeof(emu_q));
+	snprintf(act, sizeof(act), "gametimectl.elf start '%s' >/dev/null 2>&1 &", rom_q);
 	system(act);
-	char cmd[256];
-	// dont escape sd_path again because it was already escaped for gametimectl and function modifies input str aswell
-	sprintf(cmd, "'%s' '%s'", escapeSingleQuotes(emu_path), sd_path);
+	snprintf(cmd, sizeof(cmd), "'%s' '%s'", emu_q, rom_q);
 	queueNext(cmd);
 }
 
