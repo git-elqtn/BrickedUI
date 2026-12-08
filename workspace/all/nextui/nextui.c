@@ -1008,26 +1008,6 @@ static Array* getFavorites(void) {
 	return entries;
 }
 
-// position of a ROM in the recently-played list (0 = newest), or a large number
-static int recentRank(const char* full_path) {
-	if (!recents || !full_path) return 1 << 20;
-	const char* rel = full_path;
-	size_t pl = strlen(SDCARD_PATH);
-	if (!strncmp(rel, SDCARD_PATH, pl)) rel += pl;
-	for (int i = 0; i < recents->count; i++) {
-		Recent* r = recents->items[i];
-		if (r && r->path && !strcmp(r->path, rel)) return i;
-	}
-	return 1 << 20;
-}
-static int EntryArray_sortByRecent(const void* a, const void* b) {
-	const Entry* ea = *(const Entry**)a;
-	const Entry* eb = *(const Entry**)b;
-	int ra = recentRank(ea->path), rb = recentRank(eb->path);
-	if (ra != rb) return ra < rb ? -1 : 1;
-	return strcasecmp(ea->name, eb->name);
-}
-
 static Array* getPlaying(void) {
 	Array* entries = Array_new();
 	int n = BrickedUI_getStatusCount(BRICKED_STATUS_PLAYING);
@@ -1038,8 +1018,6 @@ static Array* getPlaying(void) {
 		}
 	}
 	EntryArray_sort(entries);
-	// most recently played first, so the game you just paused is always on top
-	qsort(entries->items, entries->count, sizeof(void*), EntryArray_sortByRecent);
 	return entries;
 }
 
