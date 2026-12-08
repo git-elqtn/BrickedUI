@@ -4313,8 +4313,15 @@ void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PW
 		PWR_powerOff(0);
 	}
 
-	// 2.5-second Power button hold opens themed Sleep / Restart / Shutdown modal
-	if (power_pressed_at && PAD_isPressed(BTN_POWER) && (now - power_pressed_at >= 2500))
+	// Start the hold timer whenever the button is down, not only on the frame it
+	// went down: that edge can be consumed by a loop that does not call
+	// PWR_update (animations, sub-menus), and then the power menu never opened
+	// no matter how long the button was held.
+	if (PAD_isPressed(BTN_POWER) && !power_pressed_at && (now - pwr.resume_tick >= 1000))
+		power_pressed_at = now;
+
+	// 1.8-second Power button hold opens themed Sleep / Restart / Shutdown modal
+	if (power_pressed_at && PAD_isPressed(BTN_POWER) && (now - power_pressed_at >= 1800))
 	{
 		power_pressed_at = 0;
 		int choice = PWR_showPowerModal();
@@ -4371,6 +4378,10 @@ void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PW
 		power_pressed_at = 0;
 		dirty = 1;
 	}
+
+	// a release we never saw must not leave a stale timestamp behind (the next
+	// press would open the power menu instantly)
+	if (!PAD_isPressed(BTN_POWER)) power_pressed_at = 0;
 
 	int was_dirty = dirty; // dirty list (not including settings/battery)
 
