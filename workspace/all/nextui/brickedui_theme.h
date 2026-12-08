@@ -115,6 +115,7 @@ typedef struct {
 void BrickedUI_init(void);
 void BrickedUI_quit(void);
 void BrickedUI_audioQuit(void);
+void BrickedUI_audioQuitAfterDrain(int max_ms);
 void BrickedUI_invalidateBezel(void);
 
 // Hammer Metal 240x160 Volume / Brightness HUD, Hotkey Micro-Toast, A-Z Jump Badge & Micro-Haptics

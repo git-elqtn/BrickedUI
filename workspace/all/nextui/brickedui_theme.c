@@ -143,11 +143,35 @@ static int sfx_baked = 0;
 // ---------------------------------------------------------------------------
 // Pre-baked Synthesized UI SFX (16-bit mono 44100 Hz PCM)
 // ---------------------------------------------------------------------------
-static void ensureAudioDev(void) {
-	if (!sfx_enabled || sfx_dev) return;
-	if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
-		if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return;
+// The menu-sound device holds its own reference on SDL's audio subsystem.
+// Games call SND_quit(), which releases *their* reference; without ours the
+// subsystem could shut down underneath the open SFX device and every menu
+// sound afterwards would be queued to a dead device (the "sounds vanish" bug).
+static int sfx_holds_audio_ref = 0;
+
+static void sfxCloseDev(void) {
+	if (sfx_dev) {
+		SDL_ClearQueuedAudio(sfx_dev);
+		SDL_CloseAudioDevice(sfx_dev);
+		sfx_dev = 0;
 	}
+	if (sfx_holds_audio_ref) {
+		SDL_QuitSubSystem(SDL_INIT_AUDIO);
+		sfx_holds_audio_ref = 0;
+	}
+}
+
+static void ensureAudioDev(void) {
+	if (!sfx_enabled) return;
+	// A device can die without telling us: Bluetooth sink switches, subsystem
+	// restarts, unplugged headphones. SDL reports those as STOPPED.
+	if (sfx_dev && SDL_GetAudioDeviceStatus(sfx_dev) == SDL_AUDIO_STOPPED) {
+		LOG_info("BrickedUI: SFX device was lost, reopening\n");
+		sfxCloseDev();
+	}
+	if (sfx_dev) return;
+	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) return;
+	sfx_holds_audio_ref = 1;
 	SDL_AudioSpec want, have;
 	memset(&want, 0, sizeof(want));
 	want.freq = 44100;
@@ -156,14 +180,21 @@ static void ensureAudioDev(void) {
 	want.samples = 512;
 	sfx_dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
 	if (sfx_dev) SDL_PauseAudioDevice(sfx_dev, 0);
+	else sfxCloseDev();
 }
 
 void BrickedUI_audioQuit(void) {
+	sfxCloseDev();
+}
+
+// Let a sound that is still playing (eg. the launch chime) finish before the
+// device is handed over to the game, waiting at most max_ms.
+void BrickedUI_audioQuitAfterDrain(int max_ms) {
 	if (sfx_dev) {
-		SDL_ClearQueuedAudio(sfx_dev);
-		SDL_CloseAudioDevice(sfx_dev);
-		sfx_dev = 0;
+		uint32_t until = SDL_GetTicks() + (uint32_t)max_ms;
+		while (SDL_GetQueuedAudioSize(sfx_dev) > 0 && SDL_GetTicks() < until) SDL_Delay(5);
 	}
+	sfxCloseDev();
 }
 
 static void mixTone(int16_t* buf, int total_samples, float start_s, float dur_s,
@@ -2085,6 +2116,20 @@ static void present240x160(SDL_Surface* target) {
 
 	// Draw pure #000000 black bezel + matching Full-Width or Native GBA logo ONCE per target surface
 	int is_native = (global_disp_scale == 1);
+	// The bezel is only painted when needed, but the screen surface gets cleared
+	// or reallocated by other code (pause menu, game exit, GFX_resize). A pointer
+	// comparison misses a new surface that lands at the old address, so also
+	// check a few visible bezel pixels (picked from the bezel image) every frame.
+	static int probe_xy[8][2];
+	static int probe_n = 0;
+	static uint32_t probe_val[8];
+	if (bezel_drawn && bezel_last_target == target && probe_n > 0 && target->format->BytesPerPixel == 4) {
+		const uint32_t* px = (const uint32_t*)target->pixels;
+		int pitch = target->pitch / 4;
+		for (int i = 0; i < probe_n; i++) {
+			if (px[probe_xy[i][1] * pitch + probe_xy[i][0]] != probe_val[i]) { bezel_drawn = 0; break; }
+		}
+	}
 	if (!bezel_drawn || bezel_last_target != target) {
 		SDL_FillRect(target, NULL, rgb24(target, 0x000000));
 		if (!bezel_tried) {
@@ -2103,11 +2148,33 @@ static void present240x160(SDL_Surface* target) {
 				}
 			}
 		}
+		probe_n = 0;
 		if (bezel_surf && target->w == 1024 && target->h == 768) {
 			SDL_BlitSurface(bezel_surf, NULL, target, NULL);
+			// pick up to 8 bright bezel pixels outside the game picture as probes
+			if (bezel_surf->format->BytesPerPixel == 4 && target->format->BytesPerPixel == 4) {
+				SDL_LockSurface(bezel_surf);
+				const uint8_t* bp = (const uint8_t*)bezel_surf->pixels;
+				for (int y = 0; y < 768 && probe_n < 8; y += 7) {
+					int in_game_rows = is_native ? (y >= 16 && y < 656) : (y < 682);
+					for (int x = 3; x < 1024 && probe_n < 8; x += 61) {
+						if (in_game_rows && (!is_native || (x >= 32 && x < 992))) continue;
+						uint32_t v = *(const uint32_t*)(bp + y * bezel_surf->pitch + x * 4);
+						Uint8 r, g, b2, al;
+						SDL_GetRGBA(v, bezel_surf->format, &r, &g, &b2, &al);
+						if (al == 255 && r + g + b2 > 180) { probe_xy[probe_n][0] = x; probe_xy[probe_n][1] = y; probe_n++; y += 40; break; }
+					}
+				}
+				SDL_UnlockSurface(bezel_surf);
+			}
 		}
 		bezel_drawn = 1;
 		bezel_last_target = target;
+		if (target->w == 1024 && target->h == 768 && target->format->BytesPerPixel == 4) {
+			const uint32_t* px = (const uint32_t*)target->pixels;
+			int pitch = target->pitch / 4;
+			for (int i = 0; i < probe_n; i++) probe_val[i] = px[probe_xy[i][1] * pitch + probe_xy[i][0]];
+		}
 	}
 
 	if (target->w == 1024 && target->h == 768 && target->format->BytesPerPixel == 4 && gba_fb->format->BytesPerPixel == 4) {
@@ -2209,6 +2276,7 @@ void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
                               int cart_mode, int slot_num) {
 	(void)cart_mode; (void)slot_num;
 	if (!target || !gba_fb) return;
+	BRK_timingStart("launch");
 	BrickedUI_playSFX(BRICKED_SFX_LAUNCH);
 	BrickedUI_haptic(4, 24);
 	SDL_Surface* snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
@@ -2267,6 +2335,7 @@ void BrickedUI_playPowerOffCollapse(SDL_Surface* target, SDL_Surface* game_frame
 void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
                               BrickedViewMode view_mode, int expanding) {
 	if (!target || !gba_fb) return;
+	if (expanding) BRK_timingStart("resume");
 	BrickedUI_playSFX(expanding ? BRICKED_SFX_RESUME : BRICKED_SFX_SHRINK);
 	SDL_Surface* bg_snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
 	const BrickedTheme* th = &THEMES[cur_theme];

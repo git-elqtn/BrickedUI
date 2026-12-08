@@ -521,6 +521,7 @@ static void minarchRestoreHomeDisplay(SDL_Surface** shared_screen, const char* t
 
 int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, const char* rom_path, const char* tag_name, int resume_slot) {
 	if (!shared_screen || !*shared_screen || !core_path || !rom_path || !tag_name) return 0;
+	BRK_timing("minarch entered");
 
 	screen = *shared_screen;
 	DEVICE_WIDTH = screen->w;
@@ -580,6 +581,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		}
 		Video_resetFade(1); // 1-frame instant resume, zero fade delay
 
+		BrickedUI_audioQuitAfterDrain(150); // the menu-sound device yields to the game
 		SND_overrideMute(1);
 		SND_init(core.sample_rate, core.fps);
 		SND_registerDeviceWatcher(Audio_onSinkChanged);
@@ -619,12 +621,14 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		rewind_init_ready = 0;
 
 		Core_open(core_path, tag_name);
+		BRK_timing("core opened (dlopen)");
 		if (!core.handle) {
 			minarchRestoreHomeDisplay(shared_screen, tag_name, 0);
 			return 0;
 		}
 
 		Game_open((char*)rom_path);
+		BRK_timing("rom opened");
 		if (!game.is_open) {
 			Core_close();
 			minarchRestoreHomeDisplay(shared_screen, tag_name, 0);
@@ -638,16 +642,19 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		Config_readOptions();
 
 		Core_init();
+		BRK_timing("config + core init");
 		RA_setMemoryAccessors(core.get_memory_data, core.get_memory_size);
 		RA_init();
 
 		Menu_setCoreVersionDesc(core.version);
 		Core_load();
+		BRK_timing("ra init + game loaded");
 
 		Input_init(NULL);
 		Config_readOptions();
 		Config_readControls();
 
+		BrickedUI_audioQuitAfterDrain(150); // the menu-sound device yields to the game
 		SND_overrideMute(1);
 		SND_init(core.sample_rate, core.fps);
 		SND_registerDeviceWatcher(Audio_onSinkChanged);
@@ -655,6 +662,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		SetVolume(GetVolume());
 
 		Menu_init();
+		BRK_timing("input + audio + menu init");
 		Notification_init();
 		{
 			char* rom_path_for_ra = game.tmp_path[0] ? game.tmp_path : game.path;
@@ -666,6 +674,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		}
 		State_resume();
 		Menu_initState();
+		BRK_timing("ra game + state resume");
 
 		PWR_disableAutosleep();
 		PWR_updateFrequency(PWR_UPDATE_FREQ_INGAME, 0);
@@ -675,12 +684,14 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 
 		Special_init();
 		chooseSyncRef();
+		BRK_timing("clear + special init");
 
 		initShaders();
 		Config_readOptions();
 		applyShaderSettings();
 		BrickedDisplay_loadGamePrefs();
 		last_applied_scale = BrickedUI_getDisplayScale();
+		BRK_timing("shaders + display prefs");
 		last_applied_bezel = BrickedUI_getBezelStyle();
 		last_applied_preset = BrickedUI_getDisplayPreset();
 		{
@@ -703,15 +714,18 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 	}
 
 	int has_pending_opt_change = 0;
+	BRK_timing("setup done");
 	uint32_t session_start_ms = SDL_GetTicks();
 	uint32_t last_led_sync_ms = 0;
 	uint32_t last_sram_flush_ms = session_start_ms;
+	int logged_first_frame = 0;
 
 	while (!quit) {
 		GFX_startFrame();
 		uint32_t now_ms = SDL_GetTicks();
 
 		run_frame();
+		if (!logged_first_frame) { BRK_timing("first game frame"); logged_first_frame = 1; }
 		RA_doFrame();
 		Notification_update(now_ms);
 
@@ -790,6 +804,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 	}
 
 	if (bricked_shrink_exit) {
+		BRK_timingStart("pause-to-home");
 		// Instant Pause-in-RAM: capture live GPU frame + flush SRAM (~5ms total, zero slow state compression!)
 		// Full save state to disk is deferred to Deep Sleep (before_sleep) or game switch/shutdown.
 		int cw = 0, ch = 0;
@@ -824,9 +839,11 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 
 		// Keep bezel overlay texture warm in VRAM so RAM Resume is instant on Frame 1
 		minarchRestoreHomeDisplay(shared_screen, core.tag, 1);
+		BRK_timing("audio off + sram + home display");
 		return 1; // Paused live in RAM
 	}
 
+	BRK_timingStart("quit-to-home");
 	// Full Quit: capture last frame -> smooth 60fps collapse transition immediately -> unload core/ROM
 	int qcw = 0, qch = 0;
 	unsigned char* qpx = GFX_GL_screenCapture(&qcw, &qch);
@@ -848,10 +865,12 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 	SDL_Delay(10); // Zero-pop ALSA silence drain
 	minarchRestoreHomeDisplay(shared_screen, last_tag, 0);
 	BrickedUI_playPowerOffCollapse(screen, quit_shot);
+	BRK_timing("capture + collapse animation");
 	if (quit_shot) SDL_FreeSurface(quit_shot);
 
 	minarch_paused_in_ram = 1;
 	Minarch_unloadPausedGame(0);
+	BRK_timing("core + game unloaded");
 	unlink(BRICKED_SUSPENDED_PATH);
 	PAD_reset();
 	return 0;

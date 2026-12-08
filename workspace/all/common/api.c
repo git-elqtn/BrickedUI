@@ -3374,6 +3374,24 @@ void PAD_reset(void)
 	pad.just_repeated = BTN_NONE;
 }
 ///////////////////////////////
+// Transition timing log: BRK_timingStart("launch") then BRK_timing("step")
+// writes "[timing] launch/step  +12 ms (total 340 ms)" lines to the log, so
+// slow launches, pauses and exits can be measured on the device.
+static uint32_t brk_t0 = 0, brk_last = 0;
+static char brk_what[32] = "";
+void BRK_timingStart(const char* what) {
+	brk_t0 = brk_last = SDL_GetTicks();
+	snprintf(brk_what, sizeof(brk_what), "%s", what ? what : "");
+	LOG_info("[timing] %s/start\n", brk_what);
+}
+void BRK_timing(const char* step) {
+	uint32_t now = SDL_GetTicks();
+	if (!brk_t0) return;
+	LOG_info("[timing] %s/%-24s +%4u ms (total %4u ms)\n", brk_what, step, now - brk_last, now - brk_t0);
+	brk_last = now;
+}
+
+///////////////////////////////
 // Autopilot (debug only): set BRICKED_AUTOPILOT to a script file to drive the UI
 // without a person at the keys, and BRICKED_SHOT_DIR to where screenshots go.
 // Script lines:  wait <polls> | press <BTN> [hold polls] | shot <name> | quit

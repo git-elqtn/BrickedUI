@@ -1007,4 +1007,8 @@ extern BrickedPlatformHooks bricked_hooks;
 const char* Autopilot_pendingShot(void);
 void Autopilot_saveRGBA(const unsigned char* rgba, int w, int h, int pitch);
 
+// Transition timing log (see api.c)
+void BRK_timingStart(const char* what);
+void BRK_timing(const char* step);
+
 #endif

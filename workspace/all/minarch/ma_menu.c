@@ -1234,6 +1234,7 @@ void Menu_loadState(void) {
 }
 
 void Menu_loop(void) {
+	BRK_timingStart("pause-menu");
 
 	int cw, ch;
 	unsigned char* pixels = GFX_GL_screenCapture(&cw, &ch);
@@ -1247,6 +1248,7 @@ void Menu_loop(void) {
 	free(pixels); 
 
 	menu.bitmap = converted;
+	BRK_timing("capture game frame");
 	SDL_Surface* backing = SDL_CreateRGBSurfaceWithFormat(0,DEVICE_WIDTH,DEVICE_HEIGHT,32,SDL_PIXELFORMAT_ARGB8888); 
 	
 
@@ -1267,6 +1269,7 @@ void Menu_loop(void) {
 
 	SRAM_write();
 	RTC_write();
+	BRK_timing("resize + sram write");
 	if (!HAS_POWER_BUTTON) PWR_enableSleep();
 
 	GFX_setEffect(EFFECT_NONE);
@@ -1303,6 +1306,7 @@ void Menu_loop(void) {
 
 	//set vid.blit to null for menu drawing no need for blitrender drawing
 	GFX_clearShaders();
+	int logged_first_flip = 0;
 	while (show_menu) {
 
 		GFX_startFrame();
@@ -1493,6 +1497,7 @@ void Menu_loop(void) {
 			                          menu.slot, MENU_SLOT_COUNT, slot_shot, menu.save_exists,
 			                          pause_slide);
 			GFX_flip(screen);
+			if (!logged_first_flip) { BRK_timing("first menu frame"); logged_first_flip = 1; }
 			dirty = (pause_slide < 1.0f) ? 1 : 0;
 		} else {
 			// please dont flip cause it will cause current_fps dip and audio is weird first seconds

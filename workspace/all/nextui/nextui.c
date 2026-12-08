@@ -1434,6 +1434,7 @@ static int runFnAction(int index) {
 	queueNext(cmd);
 	return 1;
 }
+static int bricked_log_home_frame = 0; // timing log: report the first home frame after a game
 #ifdef BRICKED_EMBEDDED_MINARCH
 static int brickedResolveLibretroCore(const char* emu_launch_sh, char* core_out, size_t core_sz) {
 	FILE* f = fopen(emu_launch_sh, "r");
@@ -1537,7 +1538,6 @@ static void openRom(char* path, char* last) {
 	if (BrickedUI_getStatusTag(sd_path) == BRICKED_STATUS_NONE) {
 		BrickedUI_setStatusTag(sd_path, BRICKED_STATUS_PLAYING);
 	}
-	BrickedUI_audioQuit();
 	addRecent(recent_path, recent_alias); // yiiikes
 	saveLast(last==NULL ? sd_path : last);
 
@@ -1574,7 +1574,10 @@ static void openRom(char* path, char* last) {
 			int in_ram_same = (Minarch_hasPausedGame() && exactMatch((char*)Minarch_getPausedRomPath(), sd_path));
 			int pass_slot = in_ram_same ? ((explicit_slot >= 0 && explicit_slot < 8) ? explicit_slot : -1) : ((explicit_slot >= 0) ? explicit_slot : 8);
 
+			BRK_timing("nextui handing off to minarch");
 			int paused_in_ram = Minarch_launchOrResume(&screen, core_path, sd_path, emu_name, pass_slot);
+			BRK_timing("back in nextui");
+			bricked_log_home_frame = 1;
 			system("gametimectl.elf stop_all >/dev/null 2>&1 &");
 
 			if (paused_in_ram) {
@@ -1598,6 +1601,9 @@ static void openRom(char* path, char* last) {
 		Minarch_unloadPausedGame(1);
 	}
 #endif
+
+	// handing off to another process: let the launch sound finish, then free the device
+	BrickedUI_audioQuitAfterDrain(150);
 
 	// NOTE: escapeSingleQuotes() modifies the passed string
 	// so we need to save the path before we call that
@@ -5128,6 +5134,7 @@ int main (int argc, char *argv[]) {
 					bricked_just_exited = 0;
 					bricked_skip_flip = 1;
 				}
+				if (bricked_log_home_frame) { BRK_timing("home frame drawn"); bricked_log_home_frame = 0; }
 				lastScreen = SCREEN_GAMELIST;
 			}
 
