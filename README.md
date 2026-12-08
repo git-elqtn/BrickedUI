@@ -34,9 +34,42 @@
 
 ---
 
-A CFW based of MinUI with a rebuild emulation engine and tons of added features for the TrimUI Brick and Smart Pro. 
+# BrickedUI
 
-For other devices we recommend checking out [MinUI](https://github.com/shauninman/MinUI)
+BrickedUI is a fork of [NextUI](https://github.com/LoveRetro/NextUI) for the **TrimUI Brick (Hammer)**. It replaces NextUI's menus with a home menu drawn like a Game Boy Advance game: 240×160 pixel art shown at exactly 4× on the Brick's 1024×768 screen, with GBA bezels and LCD filters. It is built and tested for the Brick only.
+
+What BrickedUI adds on top of NextUI:
+
+- **GBA-style home menu**: list and shelf views, tabs, favourites and status tags (Playing, Beaten, Backlog), playtime, box art.
+- **One process for menu and games**: standard emulator paks run inside the menu process, so a game paused to Home stays in memory and resumes instantly.
+- **Seamless transitions**: launching flies the cover into a title card that fades into the game; pausing to Home shrinks the game into the paused card; quitting shrinks it back onto its cover. No black screens in between.
+- **Themed everything**: Settings, pause menu, save states, options, messages and power menu share one panel style; the game switcher is BrickedUI's own.
+- **GBA bezels and LCD filters** for GBA, GBC and GB.
+- **Tools**: library search, random game, box-art scraper, and Wi-Fi Drop (upload ROMs from a browser; protected by a PIN shown on the Brick).
+
+## Controls
+
+Home:
+
+- `A` play, `Y` save states, `X` cartridge view, `SELECT` switch list/shelf
+- Hold `SELECT` for the game switcher, tap `MENU` or `START` for Settings
+- `L2`/`R2` switch tabs, `L1`/`R1` jump by letter, `FN1` favourite, `FN2` status tag
+
+In game:
+
+- Tap `MENU` for the pause menu; hold `MENU` to go Home with the game paused in memory
+- `MENU` + `SELECT` opens the game switcher
+- `SELECT` + `L1` quick-save, `SELECT` + `R1` quick-load
+
+## Notes
+
+- Updates are installed manually from a release zip; there is no online updater.
+- Emulator paks with a customised `launch.sh`, or any installed launch hooks (see [HOOKS.md](HOOKS.md)), run as a separate process like stock NextUI.
+- Transition timings are written to the log as `[timing]` lines.
+
+## Developing on a Mac
+
+The desktop build runs the real menu and games in a window. A debug autopilot can drive it and save screenshots: set `BRICKED_AUTOPILOT` to a script file and `BRICKED_SHOT_DIR` to an output folder. Script lines are `wait <polls>`, `press <BUTTON> [hold]`, `shot <name>`, `burst <name> <frames>` and `quit`.
 
 ## License
 
@@ -48,7 +81,7 @@ See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full details.
 > has changed to PolyForm Noncommercial 1.0.0. The full transition history and rationale
 > is documented in [issue #765](https://github.com/LoveRetro/NextUI/issues/765).
 
-## Changes and additions
+## Features inherited from NextUI
 
 - Fixed both screen tearing and sync stutter problems of MinUI by rebuilding the emulator engine core
 - Game switcher menu (Onion OS style) by [@frysee](https://github.com/frysee)
@@ -86,39 +119,9 @@ See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full details.
 
 ---
 
-## Currently supported devices:
-- Trimui Brick
-- Trimui Brick Pro
-- Trimui Smart Pro
-- Trimui Smart Pro S
-- Anbernic H700 Devices
-
----
-
 ## Installing
 
-Follow our [installation guide](https://nextui.loveretro.games/usage/#getting-started).
-
----
-
-## How to use
-
-While in menu:
-
-- Hold `start` and press `volume up` or `volume down` to adjust brighness
-- Hold `select` and press `volume up` or `volume down` to adjust color temperature
-- Short press `select` to open the game switcher
-
-While in game:
-
-- `Menu` opens in game options menu, adjusting controls, scaling and what not
-- Hold `menu` and `select` at same time to open up the game switcher
-
-Deep sleep:
-
-When the device is left idle it will enter light sleep. Light sleep turns the screen off and pulses the leds 5 times.
-
-After two minutes the device will go into deep sleep. The leds will turn completely off.
+Install like NextUI, following the [NextUI installation guide](https://nextui.loveretro.games/usage/#getting-started), using a BrickedUI release zip.
 
 ---
 
@@ -131,6 +134,8 @@ Our wiki has a [list of all available Paks](https://nextui.loveretro.games/pak-s
 ---
 
 ## Credits
+
+- Built on [NextUI](https://github.com/LoveRetro/NextUI) by the LoveRetro team, itself based on [MinUI](https://github.com/shauninman/MinUI) by Shaun Inman
 
 - [josegonzalez](https://github.com/josegonzalez) for [minui-keyboard](https://github.com/josegonzalez/minui-keyboard)
 - [knulli-cfw](https://github.com/knulli-cfw)/[Mikhailzrick](https://github.com/Mikhailzrick) for [fan-control-daemon](https://github.com/knulli-cfw/knulli-linux/commit/5c1b4724330b59cbe8af79d0a7f1dac86f1c221a)
