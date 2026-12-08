@@ -3373,8 +3373,78 @@ void PAD_reset(void)
 	pad.just_released = BTN_NONE;
 	pad.just_repeated = BTN_NONE;
 }
+///////////////////////////////
+// Autopilot (debug only): set BRICKED_AUTOPILOT to a script file to drive the UI
+// without a person at the keys, and BRICKED_SHOT_DIR to where screenshots go.
+// Script lines:  wait <polls> | press <BTN> [hold polls] | shot <name> | quit
+// BTN is one of UP DOWN LEFT RIGHT A B X Y L1 R1 SELECT START MENU POWER.
+// Off unless the variable is set, so it costs nothing on the device.
+
+static FILE* ap_file = NULL;
+static int ap_inited = 0;
+static int ap_wait = 0;
+static int ap_release_in = 0;
+static SDL_Scancode ap_held = SDL_SCANCODE_UNKNOWN;
+static char ap_shot[256] = {0};
+
+static SDL_Scancode Autopilot_code(const char* b) {
+	struct { const char* n; int c; } map[] = {
+		{"UP",CODE_UP},{"DOWN",CODE_DOWN},{"LEFT",CODE_LEFT},{"RIGHT",CODE_RIGHT},
+		{"A",CODE_A},{"B",CODE_B},{"X",CODE_X},{"Y",CODE_Y},{"L1",CODE_L1},{"R1",CODE_R1},
+		{"SELECT",CODE_SELECT},{"START",CODE_START},{"MENU",CODE_MENU},{"POWER",CODE_POWER},
+	};
+	for (size_t i = 0; i < sizeof(map)/sizeof(map[0]); i++)
+		if (!strcmp(map[i].n, b) && map[i].c != CODE_NA) return (SDL_Scancode)map[i].c;
+	return SDL_SCANCODE_UNKNOWN;
+}
+static void Autopilot_key(SDL_Scancode c, int down) {
+	SDL_Event e; memset(&e, 0, sizeof(e));
+	e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+	e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+	e.key.keysym.scancode = c;
+	SDL_PushEvent(&e);
+}
+static void Autopilot_tick(void) {
+	if (!ap_inited) {
+		ap_inited = 1;
+		const char* path = getenv("BRICKED_AUTOPILOT");
+		if (path && path[0]) ap_file = fopen(path, "r");
+	}
+	if (!ap_file) return;
+	if (ap_release_in > 0 && --ap_release_in == 0) { Autopilot_key(ap_held, 0); ap_held = SDL_SCANCODE_UNKNOWN; }
+	if (ap_wait > 0) { ap_wait--; return; }
+	if (ap_shot[0] || ap_held != SDL_SCANCODE_UNKNOWN) return;
+	char line[256];
+	while (fgets(line, sizeof(line), ap_file)) {
+		char cmd[32] = {0}, arg[200] = {0}; int n = 0;
+		int got = sscanf(line, "%31s %199s %d", cmd, arg, &n);
+		if (got < 1 || cmd[0] == '#') continue;
+		if (!strcmp(cmd, "wait")) { ap_wait = atoi(arg); return; }
+		if (!strcmp(cmd, "press")) {
+			SDL_Scancode c = Autopilot_code(arg);
+			if (c == SDL_SCANCODE_UNKNOWN) { LOG_warn("autopilot: unknown button %s\n", arg); continue; }
+			Autopilot_key(c, 1); ap_held = c; ap_release_in = got >= 3 && n > 0 ? n : 2;
+			return;
+		}
+		if (!strcmp(cmd, "shot")) { snprintf(ap_shot, sizeof(ap_shot), "%s", arg); return; }
+		if (!strcmp(cmd, "quit")) { SDL_Event q; memset(&q, 0, sizeof(q)); q.type = SDL_QUIT; SDL_PushEvent(&q); exit(0); }
+	}
+	fclose(ap_file); ap_file = NULL;
+}
+const char* Autopilot_pendingShot(void) { return ap_shot[0] ? ap_shot : NULL; }
+void Autopilot_saveRGBA(const unsigned char* rgba, int w, int h, int pitch) {
+	if (!ap_shot[0]) return;
+	const char* dir = getenv("BRICKED_SHOT_DIR");
+	char path[512];
+	snprintf(path, sizeof(path), "%s/%s.bmp", dir && dir[0] ? dir : ".", ap_shot);
+	SDL_Surface* s = SDL_CreateRGBSurfaceWithFormatFrom((void*)rgba, w, h, 32, pitch, SDL_PIXELFORMAT_ABGR8888);
+	if (s) { SDL_SaveBMP(s, path); SDL_FreeSurface(s); LOG_info("autopilot: saved %s\n", path); }
+	ap_shot[0] = '\0';
+}
+
 FALLBACK_IMPLEMENTATION void PLAT_pollInput(void)
 {
+	Autopilot_tick();
 	// reset transient state
 	pad.just_pressed = BTN_NONE;
 	pad.just_released = BTN_NONE;

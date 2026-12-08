@@ -3614,6 +3614,7 @@ int main (int argc, char *argv[]) {
 		unsigned long now = SDL_GetTicks();
 
 		PAD_poll();
+		if (Autopilot_pendingShot()) dirty = 1; // debug autopilot: make sure a frame gets drawn
 
 		int selected = top->selected;
 		int total = top->entries->count;

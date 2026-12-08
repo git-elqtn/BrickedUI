@@ -1003,4 +1003,8 @@ typedef struct {
 } BrickedPlatformHooks;
 extern BrickedPlatformHooks bricked_hooks;
 
+// Debug autopilot (see api.c). Platforms call these just before presenting a frame.
+const char* Autopilot_pendingShot(void);
+void Autopilot_saveRGBA(const unsigned char* rgba, int w, int h, int pitch);
+
 #endif
