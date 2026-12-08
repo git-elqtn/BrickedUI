@@ -538,6 +538,66 @@ static void drawVWFClipped(SDL_Surface* s, const char* str, int x, int y, int ma
 	drawVWF(s, "..", x, y, hex, bold);
 }
 
+
+// ---------------------------------------------------------------------------
+// Readable game titles
+// ---------------------------------------------------------------------------
+// A shorter form of a long title that still says which game it is:
+// "The Legend of Zelda - The Minish Cap" -> "Zelda: Minish Cap".
+static void smartTitle(const char* in, char* out, size_t n, int maxW, int bold) {
+	snprintf(out, n, "%s", in ? in : "");
+	if (measureVWF(out, bold) <= maxW) return;
+	char work[256];
+	snprintf(work, sizeof(work), "%s", out);
+	char* series = work;
+	if (!strncasecmp(series, "The ", 4)) series += 4;
+	char* sub = strstr(series, " - ");
+	if (sub) {
+		*sub = '\0';
+		sub += 3;
+		if (!strncasecmp(sub, "The ", 4)) sub += 4;
+		// No-Intro names put the article last: "Legend of Zelda, The"
+		size_t sl = strlen(series);
+		if (sl > 5 && !strcasecmp(series + sl - 5, ", The")) series[sl - 5] = '\0';
+		else if (sl > 3 && !strcasecmp(series + sl - 3, ", A")) series[sl - 3] = '\0';
+		// "Legend of Zelda" -> "Zelda": keep what follows the last " of "
+		char* of = NULL;
+		for (char* q = strstr(series, " of "); q; q = strstr(q + 1, " of ")) of = q;
+		if (of && strlen(of + 4) >= 3) series = of + 4;
+		snprintf(out, n, "%s: %s", series, sub);
+	} else {
+		snprintf(out, n, "%s", series);
+	}
+}
+
+// Draws a title that fits, or scrolls a long one back and forth inside maxW:
+// hold 1 s, glide to the end, hold 1 s, glide back. Returns 1 while scrolling.
+static uint32_t marquee_start = 0;
+static const char* marquee_key = NULL;
+static int marquee_live = 0;
+static int drawTitleMarquee(SDL_Surface* s, const char* title, int x, int y, int maxW, uint32_t hex, int bold) {
+	if (!title) return 0;
+	int w = measureVWF(title, bold);
+	if (w <= maxW) { drawVWF(s, title, x, y, hex, bold); return 0; }
+	uint32_t now = SDL_GetTicks();
+	if (title != marquee_key) { marquee_key = title; marquee_start = now; }
+	int overflow = w - maxW + 4;
+	const uint32_t hold = 1000, glide = (uint32_t)overflow * 28; // ~36 px/s
+	uint32_t cycle = 2 * (hold + glide);
+	uint32_t t = (now - marquee_start) % cycle;
+	float off;
+	if (t < hold) off = 0.0f;
+	else if (t < hold + glide) { float u = (float)(t - hold) / glide; off = overflow * (u * u * (3.0f - 2.0f * u)); }
+	else if (t < 2 * hold + glide) off = (float)overflow;
+	else { float u = (float)(t - 2 * hold - glide) / glide; off = overflow * (1.0f - u * u * (3.0f - 2.0f * u)); }
+	SDL_Rect clip = { x, y - 1, maxW, 12 };
+	SDL_SetClipRect(s, &clip);
+	drawVWF(s, title, x - (int)roundf(off), y, hex, bold);
+	SDL_SetClipRect(s, NULL);
+	marquee_live = 1;
+	return 1;
+}
+
 static void drawDisplayTitle(SDL_Surface* s, const char* text, int cx, int y, uint32_t fill, uint32_t outline, uint32_t accentShadow) {
 	char buf[64];
 	strncpy(buf, text ? text : "", sizeof(buf) - 1); buf[sizeof(buf) - 1] = '\0';
@@ -1537,6 +1597,7 @@ int BrickedUI_isAnimating(void) {
 	if (fabsf(shelf_vel) > 0.004f) return 1;
 	if (fabsf(list_vel) > 0.004f) return 1;
 	if (fabsf(hero_pop) > 0.004f || fabsf(hero_pop_vel) > 0.004f) return 1;
+	if (marquee_live) return 1; // a long selected title is scrolling
 	if (gloss_sweep < 1.0f) return 1;
 	if (sparkle_tick > 0 || spark_count > 0) return 1;
 	if (slots_slide < 0.99f) return 1;
@@ -2737,6 +2798,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
                           int slot_idx,
                           BrickedSettingsState* cfg,
                           int battery_pct) {
+	marquee_live = 0;
 	springTo(&hero_pop, &hero_pop_vel, 0.0f);
 
 	if (!target) return;
@@ -2886,7 +2948,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
 					fillRect(gba_fb, ax, ry + 6, 1, 7, iMd); fillRect(gba_fb, ax + 1, ry + 7, 1, 5, iMd);
 					fillRect(gba_fb, ax + 2, ry + 8, 1, 3, iMd); fillRect(gba_fb, ax + 3, ry + 9, 1, 1, iMd);
 					drawMiniCartIcon(gba_fb, 18, ry + 5, iSh, iLp, 1);
-					drawVWFClipped(gba_fb, items[i].title, 30, ry + 4, isFav ? 92 : 98, th->ink, 1);
+					drawTitleMarquee(gba_fb, items[i].title, 30, ry + 4, isFav ? 92 : 98, th->ink, 1);
 
 					// Second line: Status Pill + Playtime (or Folder / GBA)
 					int sx = 30;
@@ -2909,7 +2971,9 @@ void BrickedUI_renderHome(SDL_Surface* target,
 					fillRect(gba_fb, 8, ry, 128, 1, 0xFFFFFF);
 					drawMiniCartIcon(gba_fb, 10, ry + 5, iSh, iLp, 0);
 					int right_pad = (isFav ? 10 : 0) + (slbl ? 6 : 0);
-					drawVWFClipped(gba_fb, items[i].title, 23, ry + 6, 110 - right_pad, th->ink, 0);
+					char short_t[256];
+					smartTitle(items[i].title, short_t, sizeof(short_t), 110 - right_pad, 0);
+					drawVWFClipped(gba_fb, short_t, 23, ry + 6, 110 - right_pad, th->ink, 0);
 					if (slbl) fillRect(gba_fb, isFav ? 121 : 129, ry + 7, 4, 4, statusTagColor(st));
 					if (isFav) drawStarIcon(gba_fb, 127, ry + 5, 0xF5B818);
 				}
