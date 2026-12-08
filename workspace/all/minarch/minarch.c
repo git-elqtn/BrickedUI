@@ -432,6 +432,14 @@ static int minarch_paused_in_ram = 0;
 static char minarch_paused_rom[MAX_PATH] = {0};
 static char minarch_paused_core[MAX_PATH] = {0};
 static SDL_Surface* minarch_paused_shot = NULL;
+static SDL_Surface* minarch_exit_shot = NULL;   // last frame of a game that was just quit
+static int minarch_audio_paused = 0;            // game audio device is open but paused (game paused in RAM)
+
+SDL_Surface* Minarch_takeExitShot(void) {
+	SDL_Surface* s = minarch_exit_shot;
+	minarch_exit_shot = NULL;
+	return s;
+}
 static int last_applied_scale = -1;
 static int last_applied_bezel = -1;
 static int last_applied_preset = -1;
@@ -480,6 +488,7 @@ void Minarch_unloadPausedGame(int save_state_first) {
 	Input_reset();
 	SND_removeDeviceWatcher();
 	SND_quit();
+	minarch_audio_paused = 0;
 	Menu_waitScreenshot();
 
 	rewind_init_ready = 0;
@@ -581,10 +590,16 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		}
 		Video_resetFade(1); // 1-frame instant resume, zero fade delay
 
-		BrickedUI_audioQuitAfterDrain(150); // the menu-sound device yields to the game
-		SND_overrideMute(1);
-		SND_init(core.sample_rate, core.fps);
-		SND_registerDeviceWatcher(Audio_onSinkChanged);
+		if (minarch_audio_paused) {
+			// device stayed open while paused: just unpause it
+			SND_pauseAudio(false);
+			minarch_audio_paused = 0;
+		} else {
+			BrickedUI_audioQuitAfterDrain(150); // the menu-sound device yields to the game
+			SND_overrideMute(1);
+			SND_init(core.sample_rate, core.fps);
+			SND_registerDeviceWatcher(Audio_onSinkChanged);
+		}
 		SND_overrideMute(0);
 		SetVolume(GetVolume());
 
@@ -680,7 +695,8 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		PWR_updateFrequency(PWR_UPDATE_FREQ_INGAME, 0);
 
 		GFX_clearLayers(LAYER_ALL);
-		GFX_clear(screen);
+		// keep showing the launch card (not black) while the game finishes loading
+		BrickedUI_drawHandoffCard(screen);
 
 		Special_init();
 		chooseSyncRef();
@@ -702,7 +718,8 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 			GFX_setOffsetX(cfg_screenx);
 			GFX_setOffsetY(cfg_screeny);
 		}
-		Video_resetFade(0);
+		// with a launch card on screen we crossfade from it instead of fading up from black
+		Video_resetFade(BrickedUI_hasHandoffCard() ? 1 : 0);
 
 		int rewind_initialized = Rewind_init(core.serialize_size ? core.serialize_size() : 0);
 		rewind_init_ready = 1;
@@ -719,6 +736,10 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 	uint32_t last_led_sync_ms = 0;
 	uint32_t last_sram_flush_ms = session_start_ms;
 	int logged_first_frame = 0;
+	// put the launch card on the top layer before the first game frame is shown,
+	// so the hand-off never flashes a bare frame
+	int handoff_frame = 0;
+	if (BrickedUI_hasHandoffCard()) BrickedUI_stepHandoffFade(handoff_frame++, 14);
 
 	while (!quit) {
 		GFX_startFrame();
@@ -766,6 +787,9 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 			}
 		}
 
+		// fade the launch card out over the first frames of the game
+		if (BrickedUI_hasHandoffCard()) BrickedUI_stepHandoffFade(handoff_frame++, 14);
+
 		if (last_led_sync_ms == 0 || now_ms - last_led_sync_ms >= 500) {
 			last_led_sync_ms = now_ms;
 			int is_chg = 0, bat_pct = 100;
@@ -803,31 +827,24 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		if (elapsed_s > 0) BrickedUI_addPlaytime(game.path, elapsed_s);
 	}
 
+	BrickedUI_dropHandoffCard();
 	if (bricked_shrink_exit) {
 		BRK_timingStart("pause-to-home");
-		// Instant Pause-in-RAM: capture live GPU frame + flush SRAM (~5ms total, zero slow state compression!)
-		// Full save state to disk is deferred to Deep Sleep (before_sleep) or game switch/shutdown.
-		int cw = 0, ch = 0;
-		unsigned char* pixels = GFX_GL_screenCapture(&cw, &ch);
+		// Pause-in-RAM: keep the core loaded, keep its last frame for the home
+		// screen's "paused" card, and only flush SRAM (the full save state is
+		// written at sleep, game switch or shutdown).
 		if (minarch_paused_shot) {
 			SDL_FreeSurface(minarch_paused_shot);
 			minarch_paused_shot = NULL;
 		}
-		if (pixels && cw > 0 && ch > 0) {
-			SDL_Surface* rawSurface = SDL_CreateRGBSurfaceWithFormatFrom(
-				pixels, cw, ch, 32, cw * 4, SDL_PIXELFORMAT_ABGR8888
-			);
-			if (rawSurface) {
-				minarch_paused_shot = SDL_ConvertSurfaceFormat(rawSurface, screen->format->format, 0);
-				SDL_FreeSurface(rawSurface);
-			}
-			free(pixels);
-		}
+		minarch_paused_shot = Video_copyLastFrame();
 
+		// Pause the game's audio device instead of closing it: resuming is then
+		// instant, and Bluetooth audio keeps its connection.
 		SND_overrideMute(1);
-		SDL_Delay(10); // Zero-pop ALSA silence drain
-		SND_removeDeviceWatcher();
-		SND_quit();
+		SDL_Delay(10); // let the muted buffer play out so there is no pop
+		SND_pauseAudio(true);
+		minarch_audio_paused = 1;
 
 		SRAM_write();
 		RTC_write();
@@ -844,29 +861,17 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 	}
 
 	BRK_timingStart("quit-to-home");
-	// Full Quit: capture last frame -> smooth 60fps collapse transition immediately -> unload core/ROM
-	int qcw = 0, qch = 0;
-	unsigned char* qpx = GFX_GL_screenCapture(&qcw, &qch);
-	SDL_Surface* quit_shot = NULL;
-	if (qpx && qcw > 0 && qch > 0) {
-		SDL_Surface* raw = SDL_CreateRGBSurfaceWithFormatFrom(
-			qpx, qcw, qch, 32, qcw * 4, SDL_PIXELFORMAT_ABGR8888
-		);
-		if (raw) {
-			quit_shot = SDL_ConvertSurfaceFormat(raw, screen->format->format, 0);
-			SDL_FreeSurface(raw);
-		}
-		free(qpx);
-	}
+	// Full quit: hand the last frame to the home screen, which shrinks it back
+	// onto the game's cover while the menu fades in (no black collapse).
+	if (minarch_exit_shot) { SDL_FreeSurface(minarch_exit_shot); minarch_exit_shot = NULL; }
+	minarch_exit_shot = Video_copyLastFrame();
 	char last_tag[16] = {0};
 	snprintf(last_tag, sizeof(last_tag), "%s", core.tag);
 
 	SND_overrideMute(1);
-	SDL_Delay(10); // Zero-pop ALSA silence drain
+	SDL_Delay(10); // let the muted buffer play out so there is no pop
 	minarchRestoreHomeDisplay(shared_screen, last_tag, 0);
-	BrickedUI_playPowerOffCollapse(screen, quit_shot);
-	BRK_timing("capture + collapse animation");
-	if (quit_shot) SDL_FreeSurface(quit_shot);
+	BRK_timing("capture last frame");
 
 	minarch_paused_in_ram = 1;
 	Minarch_unloadPausedGame(0);

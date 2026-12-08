@@ -993,6 +993,20 @@ void video_refresh_callback(const void* data, unsigned width, unsigned height, s
 	video_refresh_callback_main(data, width, height, pitch);
 }
 
+// A copy of the last frame the core produced, at its native size (eg. 240x160),
+// without shaders, overlay or bezel. Used for pause/exit animations and the
+// paused-game thumbnail; reading the GL screen back is unreliable once a menu
+// has been drawn over it. Caller frees.
+SDL_Surface* Video_copyLastFrame(void) {
+	if (!lastframe || !renderer.true_w || !renderer.true_h) return NULL;
+	SDL_Surface* raw = SDL_CreateRGBSurfaceWithFormatFrom((void*)lastframe, renderer.true_w, renderer.true_h,
+	                                                       32, renderer.true_w * 4, SDL_PIXELFORMAT_RGBA32);
+	if (!raw) return NULL;
+	SDL_Surface* out = SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_ARGB8888, 0);
+	SDL_FreeSurface(raw);
+	return out;
+}
+
 void Video_cleanup(void) {
 	if (rgbaData) {
 		free(rgbaData);

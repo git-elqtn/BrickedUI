@@ -115,6 +115,12 @@ typedef struct {
 void BrickedUI_init(void);
 void BrickedUI_quit(void);
 void BrickedUI_audioQuit(void);
+// launch hand-off card (see brickedui_theme.c)
+void BrickedUI_drawHandoffCard(SDL_Surface* target);
+int  BrickedUI_hasHandoffCard(void);
+int  BrickedUI_stepHandoffFade(int frame, int frames);
+void BrickedUI_dropHandoffCard(void);
+void BrickedUI_playExitAnim(SDL_Surface* target, SDL_Surface* game_frame);
 void BrickedUI_audioQuitAfterDrain(int max_ms);
 void BrickedUI_invalidateBezel(void);
 

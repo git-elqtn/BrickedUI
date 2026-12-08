@@ -5130,7 +5130,12 @@ int main (int argc, char *argv[]) {
 					bricked_just_shrunk = 0;
 					bricked_skip_flip = 1;
 				} else if (bricked_just_exited) {
-					BrickedUI_playFadeInHome(screen);
+					SDL_Surface* exit_shot = NULL;
+#ifdef BRICKED_EMBEDDED_MINARCH
+					exit_shot = Minarch_takeExitShot();
+#endif
+					if (exit_shot) { BrickedUI_playExitAnim(screen, exit_shot); SDL_FreeSurface(exit_shot); }
+					else BrickedUI_playFadeInHome(screen);
 					bricked_just_exited = 0;
 					bricked_skip_flip = 1;
 				}

@@ -1311,6 +1311,7 @@ void Menu_loop(void) {
 
 		GFX_startFrame();
 		uint32_t now = SDL_GetTicks();
+		if (Autopilot_pendingShot()) dirty = 1; // debug autopilot: make sure a frame gets drawn
 
 		PAD_poll();
 		

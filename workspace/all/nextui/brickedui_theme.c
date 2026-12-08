@@ -1502,12 +1502,17 @@ static void drawBottomBar(SDL_Surface* s, const char* keys[], const char* labels
 	}
 }
 
+// where the selected (hero) cover was last drawn, so launch/resume animations
+// can start from the cover the player is looking at instead of the centre
+static int hero_cx = 120, hero_cy = 80, hero_size = 72;
+
 static void drawGameMedia240(SDL_Surface* s, int cx, int cy, int size,
                              const BrickedShelfItem* item, int isHero,
                              int cartMode, uint32_t mood, uint32_t shellCol, uint32_t lipCol) {
 	const BrickedTheme* th = &THEMES[cur_theme];
 	SDL_Surface* art = getCachedArt(item ? item->art_path : NULL);
 	int w = size, h = size, x = cx - w / 2, y = cy - h / 2;
+	if (isHero && s == gba_fb) { hero_cx = cx; hero_cy = cy; hero_size = size; }
 	int shOff = isHero ? 4 : 2;
 	pxNotchedRect(s, x + shOff, y + shOff + 1, w, h, th->shadow);
 
@@ -2272,6 +2277,74 @@ static float easeOutCubic(float t) {
 // Silky 60Hz Vsync-Locked Transitions (Launch / Quit / Shrink-to-Dock / Resume / Fade-In)
 // Zero SDL_Delay() stutter — paced directly by hardware VSYNC_STRICT GFX_flip().
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Launch hand-off card
+// The launch animation ends on a "card" (cover art + title) instead of black.
+// The card stays on screen while the core and ROM load, and minarch then
+// crossfades from it into the first game frames, so there is never a black gap.
+// ---------------------------------------------------------------------------
+static SDL_Surface* handoff_card = NULL;   // full 1024x768 copy of the last launch frame
+
+static void setHandoffCard(SDL_Surface* target) {
+	if (handoff_card) { SDL_FreeSurface(handoff_card); handoff_card = NULL; }
+	if (target) handoff_card = SDL_ConvertSurfaceFormat(target, SDL_PIXELFORMAT_RGBA32, 0);
+}
+
+void BrickedUI_drawHandoffCard(SDL_Surface* target) {
+	if (!target) return;
+	if (handoff_card) SDL_BlitSurface(handoff_card, NULL, target, NULL);
+	else SDL_FillRect(target, NULL, 0);
+}
+
+int BrickedUI_hasHandoffCard(void) { return handoff_card != NULL; }
+
+// Called once per game frame after a launch: fades the card out over `frames`
+// frames on the top overlay layer, so the game shows through it. Returns 1
+// while the fade is still running.
+int BrickedUI_stepHandoffFade(int frame, int frames) {
+	if (!handoff_card) return 0;
+	if (frame >= frames) {
+		PLAT_clearNotificationSurface();
+		SDL_FreeSurface(handoff_card);
+		handoff_card = NULL;
+		return 0;
+	}
+	float t = (float)frame / (float)frames;
+	float e = 1.0f - (1.0f - t) * (1.0f - t); // ease-out
+	uint8_t alpha = (uint8_t)((1.0f - e) * 255.0f);
+	// RGBA32 is byte order R,G,B,A: rewrite only the alpha byte
+	SDL_LockSurface(handoff_card);
+	uint8_t* row = (uint8_t*)handoff_card->pixels;
+	for (int y = 0; y < handoff_card->h; y++, row += handoff_card->pitch) {
+		uint8_t* px = row + 3;
+		for (int x = 0; x < handoff_card->w; x++, px += 4) *px = alpha;
+	}
+	SDL_UnlockSurface(handoff_card);
+	PLAT_setNotificationSurface(handoff_card, 0, 0);
+	return 1;
+}
+
+void BrickedUI_dropHandoffCard(void) {
+	if (handoff_card) { SDL_FreeSurface(handoff_card); handoff_card = NULL; }
+	PLAT_clearNotificationSurface();
+}
+
+// draws the cover (or a mood-coloured placeholder) at x,y,size into the 240x160 buffer
+static void drawLaunchArt(SDL_Surface* art, const char* title, uint32_t mood, int x, int y, int sz) {
+	const BrickedTheme* th = &THEMES[cur_theme];
+	fillRect(gba_fb, x - 2, y - 2, sz + 4, sz + 4, th->shadow);
+	fillRect(gba_fb, x - 1, y - 1, sz + 2, sz + 2, th->accent);
+	if (art) {
+		SDL_Rect dst = { x, y, sz, sz };
+		SDL_BlitScaled(art, NULL, gba_fb, &dst);
+	} else {
+		fillRect(gba_fb, x, y, sz, sz, mood);
+		char ini[3] = { title && title[0] ? title[0] : '?', title && title[0] && title[1] ? title[1] : 0, 0 };
+		int w = measureVWF(ini, 1);
+		drawVWF(gba_fb, ini, x + (sz - w) / 2, y + sz / 2 - 4, 0xFFFFFF, 1);
+	}
+}
+
 void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
                               int cart_mode, int slot_num) {
 	(void)cart_mode; (void)slot_num;
@@ -2279,35 +2352,42 @@ void BrickedUI_playLaunchAnim(SDL_Surface* target, const BrickedShelfItem* item,
 	BRK_timingStart("launch");
 	BrickedUI_playSFX(BRICKED_SFX_LAUNCH);
 	BrickedUI_haptic(4, 24);
+	const BrickedTheme* th = &THEMES[cur_theme];
 	SDL_Surface* snap = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
 	SDL_Surface* art = getCachedArt(item ? item->art_path : NULL);
-	uint32_t mood = pickGameMood(item ? item->title : NULL, NULL, NULL, NULL);
+	const char* title = item ? item->title : NULL;
+	uint32_t mood = pickGameMood(title, NULL, NULL, NULL);
 
-	const int frames = 7;
+	// cover flies from where it sits on the home screen to the card position,
+	// growing to card size while the home screen dims behind it
+	const int frames = 12;
+	const int sz0 = hero_size, sz1 = 104;
+	const int cx0 = hero_cx, cy0 = hero_cy;
 	for (int f = 1; f <= frames; f++) {
-		float e = easeOutCubic((float)f / (float)frames);
-		if (f == frames) {
-			fillRect(gba_fb, 0, 0, 240, 160, 0x000000);
-		} else {
-			if (snap) SDL_BlitSurface(snap, NULL, gba_fb, NULL);
-			blendRect(gba_fb, 0, 0, 240, 160, 0x06080C, (uint8_t)(e * 238.0f));
-			if (art) {
-				int sz = 72 + (int)(e * 68.0f);
-				int ax = 120 - sz / 2;
-				int ay = 80 - sz / 2;
-				fillRect(gba_fb, ax - 2, ay - 2, sz + 4, sz + 4, mood);
-				SDL_Rect dst = { ax, ay, sz, sz };
-				SDL_BlitScaled(art, NULL, gba_fb, &dst);
-				if (f >= 4) {
-					uint8_t fa = (uint8_t)(((f - 3) * 255) / 4);
-					blendRect(gba_fb, ax - 2, ay - 2, sz + 4, sz + 4, 0x06080C, fa);
-				}
-			}
+		float t = (float)f / (float)frames;
+		float grow = easeOutBack(t);
+		float dim = easeOutCubic(t);
+		if (snap) SDL_BlitSurface(snap, NULL, gba_fb, NULL);
+		blendRect(gba_fb, 0, 0, 240, 160, th->bg, (uint8_t)(dim * 255.0f));
+		int sz = sz0 + (int)((sz1 - sz0) * grow);
+		int cx = cx0 + (int)((120 - cx0) * dim);
+		int cy = cy0 + (int)((62 - cy0) * dim); // card ends a little high to make room for the title
+		drawLaunchArt(art, title, mood, cx - sz / 2, cy - sz / 2, sz);
+		if (title && f >= frames / 2) {
+			char clipped[64]; snprintf(clipped, sizeof(clipped), "%s", title);
+			int w = measureVWF(clipped, 1);
+			if (w > 224) w = 224;
+			uint8_t a = (uint8_t)(255 * (f - frames / 2) / (frames - frames / 2));
+			drawVWFClipped(gba_fb, clipped, 120 - w / 2, 124, 224, th->ink, 1);
+			blendRect(gba_fb, 120 - w / 2, 124, w, 10, th->bg, (uint8_t)(255 - a));
 		}
 		present240x160(target);
 		GFX_flip(target);
 	}
+	// keep the finished card: it stays on screen during loading and fades into the game
+	setHandoffCard(target);
 	if (snap) SDL_FreeSurface(snap);
+	BRK_timing("launch animation");
 }
 
 void BrickedUI_playPowerOffCollapse(SDL_Surface* target, SDL_Surface* game_frame) {
@@ -2346,8 +2426,8 @@ void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
 	int dw = (view_mode == BRICKED_VIEW_LIST) ? 63  : 48;
 	int dh = (view_mode == BRICKED_VIEW_LIST) ? 42  : 32;
 
-	const int frames = 7;
-	for (int f = 1; f <= frames; f++) {
+	const int frames = 12;
+	for (int f = expanding ? 1 : 0; f <= frames; f++) {
 		float e = easeOutCubic((float)f / (float)frames);
 		float p = expanding ? e : (1.0f - e); // 0 = docked thumbnail, 1 = full 240x160 game
 
@@ -2378,7 +2458,42 @@ void BrickedUI_playShrinkAnim(SDL_Surface* target, SDL_Surface* paused_shot,
 		present240x160(target);
 		GFX_flip(target);
 	}
+	if (expanding) setHandoffCard(target);
 	if (bg_snap) SDL_FreeSurface(bg_snap);
+}
+
+// Quit-to-home: the game's last frame (native size) shrinks from full screen
+// onto the selected cover while the home screen (already drawn into gba_fb)
+// brightens behind it. Replaces the old fade-through-black collapse.
+void BrickedUI_playExitAnim(SDL_Surface* target, SDL_Surface* game_frame) {
+	if (!target || !gba_fb) return;
+	BrickedUI_playSFX(BRICKED_SFX_QUIT);
+	SDL_Surface* home = SDL_ConvertSurfaceFormat(gba_fb, gba_fb->format->format, 0);
+	if (!home) return;
+	const BrickedTheme* th = &THEMES[cur_theme];
+	const int frames = 14;
+	for (int f = 0; f <= frames; f++) {
+		float t = (float)f / (float)frames;
+		float e = easeOutCubic(t);
+		SDL_BlitSurface(home, NULL, gba_fb, NULL);
+		// home starts dimmed (as if behind the game) and comes up to full
+		uint8_t dim = (uint8_t)((1.0f - e) * 200.0f);
+		if (dim > 2) blendRect(gba_fb, 0, 0, 240, 160, th->bg, dim);
+		if (game_frame && f < frames) {
+			int rx = (int)((hero_cx - hero_size / 2) * e);
+			int ry = (int)((hero_cy - hero_size / 2) * e);
+			int rw = 240 + (int)((hero_size - 240) * e);
+			int rh = 160 + (int)((hero_size - 160) * e);
+			SDL_Rect dst = { rx, ry, rw, rh };
+			SDL_BlitScaled(game_frame, NULL, gba_fb, &dst);
+			// the frame melts into the cover over the second half
+			if (t > 0.5f) blendRect(gba_fb, rx, ry, rw, rh, th->bg, (uint8_t)((t - 0.5f) * 2.0f * 255.0f));
+		}
+		present240x160(target);
+		GFX_flip(target);
+	}
+	SDL_BlitSurface(home, NULL, gba_fb, NULL);
+	SDL_FreeSurface(home);
 }
 
 void BrickedUI_playFadeInHome(SDL_Surface* target) {

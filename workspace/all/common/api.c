@@ -761,6 +761,10 @@ void GFX_flip(SDL_Surface *screen)
 		double frame_ms = elapsed_time_s * 1000.0;
 		//LOG_info("GFX_flip: Frame time before flip: %.2f ms\n", frame_ms);
 	}
+	if (Autopilot_pendingShot() && screen) {
+		SDL_Surface* c = SDL_ConvertSurfaceFormat(screen, SDL_PIXELFORMAT_ABGR8888, 0);
+		if (c) { Autopilot_saveRGBA(c->pixels, c->w, c->h, c->pitch); SDL_FreeSurface(c); }
+	}
 	PLAT_flip(screen, 0);
 
 	perf.fps = current_fps;
@@ -3394,7 +3398,9 @@ void BRK_timing(const char* step) {
 ///////////////////////////////
 // Autopilot (debug only): set BRICKED_AUTOPILOT to a script file to drive the UI
 // without a person at the keys, and BRICKED_SHOT_DIR to where screenshots go.
-// Script lines:  wait <polls> | press <BTN> [hold polls] | shot <name> | quit
+// Script lines:  wait <polls> | press <BTN> [hold polls] | shot <name> | burst <name> <frames> | quit
+// "burst" saves every presented frame (name_000.bmp ...), which captures animations
+// that run without polling input.
 // BTN is one of UP DOWN LEFT RIGHT A B X Y L1 R1 SELECT START MENU POWER.
 // Off unless the variable is set, so it costs nothing on the device.
 
@@ -3404,6 +3410,7 @@ static int ap_wait = 0;
 static int ap_release_in = 0;
 static SDL_Scancode ap_held = SDL_SCANCODE_UNKNOWN;
 static char ap_shot[256] = {0};
+static int ap_burst = 0, ap_burst_i = 0;
 
 static SDL_Scancode Autopilot_code(const char* b) {
 	struct { const char* n; int c; } map[] = {
@@ -3431,7 +3438,7 @@ static void Autopilot_tick(void) {
 	if (!ap_file) return;
 	if (ap_release_in > 0 && --ap_release_in == 0) { Autopilot_key(ap_held, 0); ap_held = SDL_SCANCODE_UNKNOWN; }
 	if (ap_wait > 0) { ap_wait--; return; }
-	if (ap_shot[0] || ap_held != SDL_SCANCODE_UNKNOWN) return;
+	if ((ap_shot[0] && ap_burst <= 0) || ap_held != SDL_SCANCODE_UNKNOWN) return; // a burst keeps recording while the script goes on
 	char line[256];
 	while (fgets(line, sizeof(line), ap_file)) {
 		char cmd[32] = {0}, arg[200] = {0}; int n = 0;
@@ -3444,7 +3451,8 @@ static void Autopilot_tick(void) {
 			Autopilot_key(c, 1); ap_held = c; ap_release_in = got >= 3 && n > 0 ? n : 2;
 			return;
 		}
-		if (!strcmp(cmd, "shot")) { snprintf(ap_shot, sizeof(ap_shot), "%s", arg); return; }
+		if (!strcmp(cmd, "shot")) { snprintf(ap_shot, sizeof(ap_shot), "%s", arg); ap_burst = 0; return; } // note: replaces a running burst
+		if (!strcmp(cmd, "burst")) { snprintf(ap_shot, sizeof(ap_shot), "%s", arg); ap_burst = got >= 3 && n > 0 ? n : 30; ap_burst_i = 0; return; }
 		if (!strcmp(cmd, "quit")) { SDL_Event q; memset(&q, 0, sizeof(q)); q.type = SDL_QUIT; SDL_PushEvent(&q); exit(0); }
 	}
 	fclose(ap_file); ap_file = NULL;
@@ -3454,9 +3462,11 @@ void Autopilot_saveRGBA(const unsigned char* rgba, int w, int h, int pitch) {
 	if (!ap_shot[0]) return;
 	const char* dir = getenv("BRICKED_SHOT_DIR");
 	char path[512];
-	snprintf(path, sizeof(path), "%s/%s.bmp", dir && dir[0] ? dir : ".", ap_shot);
+	if (ap_burst > 0) snprintf(path, sizeof(path), "%s/%s_%03d.bmp", dir && dir[0] ? dir : ".", ap_shot, ap_burst_i++);
+	else snprintf(path, sizeof(path), "%s/%s.bmp", dir && dir[0] ? dir : ".", ap_shot);
 	SDL_Surface* s = SDL_CreateRGBSurfaceWithFormatFrom((void*)rgba, w, h, 32, pitch, SDL_PIXELFORMAT_ABGR8888);
 	if (s) { SDL_SaveBMP(s, path); SDL_FreeSurface(s); LOG_info("autopilot: saved %s\n", path); }
+	if (ap_burst > 0 && --ap_burst > 0) return;
 	ap_shot[0] = '\0';
 }
 
@@ -4442,6 +4452,7 @@ void PWR_disablePowerOff(void)
 }
 void PWR_powerOff(int reboot)
 {
+
 	if (pwr.can_poweroff)
 	{
 

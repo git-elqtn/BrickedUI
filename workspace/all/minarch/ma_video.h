@@ -11,3 +11,4 @@ void selectScaler(int src_w, int src_h, int src_p);
 void video_refresh_callback(const void* data, unsigned width, unsigned height, size_t pitch);
 void Video_resetFade(int skip_fade);
 void Video_cleanup(void);
+SDL_Surface* Video_copyLastFrame(void);

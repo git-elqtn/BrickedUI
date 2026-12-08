@@ -1711,16 +1711,6 @@ void PLAT_flipHidden() {
 }
 
 
-static void Autopilot_captureRenderer(void) {
-	if (!Autopilot_pendingShot()) return;
-	int w = 0, h = 0;
-	SDL_GetRendererOutputSize(vid.renderer, &w, &h);
-	unsigned char* px = malloc((size_t)w * h * 4);
-	if (!px) return;
-	if (SDL_RenderReadPixels(vid.renderer, NULL, SDL_PIXELFORMAT_ABGR8888, px, w * 4) == 0) Autopilot_saveRGBA(px, w, h, w * 4);
-	free(px);
-}
-
 void PLAT_flip(SDL_Surface* IGNORED, int ignored) {
 	// dont think we need this here tbh
 	// SDL_RenderClear(vid.renderer);
@@ -1733,7 +1723,6 @@ void PLAT_flip(SDL_Surface* IGNORED, int ignored) {
 		SDL_RenderCopy(vid.renderer, vid.target_layer3, NULL, NULL);
 		SDL_RenderCopy(vid.renderer, vid.target_layer4, NULL, NULL);
 		SDL_RenderCopy(vid.renderer, vid.target_layer5, NULL, NULL);
-        Autopilot_captureRenderer();
         SDL_RenderPresent(vid.renderer);
         return;
     }
@@ -1750,7 +1739,6 @@ void PLAT_flip(SDL_Surface* IGNORED, int ignored) {
         SDL_RenderCopy(vid.renderer, vid.target_layer3, NULL, NULL);
         SDL_RenderCopy(vid.renderer, vid.target_layer4, NULL, NULL);
         SDL_RenderCopy(vid.renderer, vid.target_layer5, NULL, NULL);
-        Autopilot_captureRenderer();
         SDL_RenderPresent(vid.renderer);
         return;
     }
@@ -1781,8 +1769,7 @@ void PLAT_flip(SDL_Surface* IGNORED, int ignored) {
 
     SDL_RenderCopy(vid.renderer, target, src_rect, dst_rect);
 
-    Autopilot_captureRenderer();
-        SDL_RenderPresent(vid.renderer);
+    SDL_RenderPresent(vid.renderer);
     vid.blit = NULL;
 }
 
