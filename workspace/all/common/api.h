@@ -994,4 +994,13 @@ void PLAT_bluetoothSetVolume(int vol);
 #define BT_getVolume PLAT_bluetoothVolume
 #define BT_setVolume PLAT_bluetoothSetVolume
 
+// Optional frontend hooks (set by BrickedUI when linked into nextui/minarch)
+typedef struct {
+	void (*renderPowerModal)(SDL_Surface* target, int selected);
+	void (*syncLED)(uint32_t accent_rgb, int has_paused_game, int battery_pct);
+	void (*forceSyncLED)(void);
+	void (*invalidateBezel)(void);
+} BrickedPlatformHooks;
+extern BrickedPlatformHooks bricked_hooks;
+
 #endif

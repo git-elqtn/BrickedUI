@@ -3186,3 +3186,11 @@ void BrickedUI_renderSwitcher(SDL_Surface* target,
 	drawToastOverlay240(gba_fb);
 	present240x160(target);
 }
+
+// Register BrickedUI with the shared platform code (power modal, LEDs, bezel) at load time.
+__attribute__((constructor)) static void BrickedUI_registerPlatformHooks(void) {
+	bricked_hooks.renderPowerModal = BrickedUI_renderPowerModal;
+	bricked_hooks.syncLED = BrickedUI_syncLED;
+	bricked_hooks.forceSyncLED = BrickedUI_forceSyncLED;
+	bricked_hooks.invalidateBezel = BrickedUI_invalidateBezel;
+}

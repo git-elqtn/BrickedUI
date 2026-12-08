@@ -4134,21 +4134,20 @@ int PWR_ignoreSettingInput(int btn, int show_setting)
 	return show_setting && (btn == BTN_MOD_PLUS || btn == BTN_MOD_MINUS);
 }
 
-extern void BrickedUI_renderPowerModal(SDL_Surface* target, int selected) __attribute__((weak));
-extern void BrickedUI_syncLED(uint32_t accent_rgb, int has_paused_game, int battery_pct) __attribute__((weak));
-extern void BrickedUI_forceSyncLED(void) __attribute__((weak));
-extern void BrickedUI_invalidateBezel(void) __attribute__((weak));
+// Filled in by the BrickedUI frontend when it is linked in (see brickedui_theme.c).
+// Plain function pointers instead of weak symbols so every tool links on Linux and macOS.
+BrickedPlatformHooks bricked_hooks = {0};
 
 static int PWR_showPowerModal(void)
 {
-	if (!BrickedUI_renderPowerModal || !gfx.screen) return 2; // fallback: Shutdown
+	if (!bricked_hooks.renderPowerModal || !gfx.screen) return 2; // fallback: Shutdown
 	int sel = 0; // 0=Sleep, 1=Restart, 2=Shutdown
 	int mdirty = 1;
 	int choice = -1;
 	PAD_reset();
 	PLAT_clearNotificationSurface();
 	PLAT_clearLayers(0);
-	if (BrickedUI_invalidateBezel) BrickedUI_invalidateBezel();
+	if (bricked_hooks.invalidateBezel) bricked_hooks.invalidateBezel();
 	while (1)
 	{
 		GFX_startFrame();
@@ -4159,7 +4158,7 @@ static int PWR_showPowerModal(void)
 		else if (PAD_justPressed(BTN_B)) { choice = -1; break; }
 		if (mdirty)
 		{
-			BrickedUI_renderPowerModal(gfx.screen, sel);
+			bricked_hooks.renderPowerModal(gfx.screen, sel);
 			GFX_flip(gfx.screen);
 			mdirty = 0;
 		}
@@ -4171,7 +4170,7 @@ static int PWR_showPowerModal(void)
 	SDL_PumpEvents();
 	SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
 	PAD_reset();
-	if (BrickedUI_invalidateBezel) BrickedUI_invalidateBezel();
+	if (bricked_hooks.invalidateBezel) bricked_hooks.invalidateBezel();
 	return choice;
 }
 
@@ -4414,7 +4413,7 @@ static void PWR_enterSleep(void)
 	SND_pauseAudio(true);
 #endif
 	// Under BrickedUI, turn LEDs cleanly off during sleep so disabled zones never light up
-	LEDS_pushProfileOverride(BrickedUI_syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
+	LEDS_pushProfileOverride(bricked_hooks.syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
 	if (GetHDMI())
 	{
 		PLAT_clearVideo(gfx.screen);
@@ -4441,8 +4440,8 @@ static void PWR_enterSleep(void)
 static void PWR_exitSleep(void)
 {
 	pwr.resume_tick = SDL_GetTicks();
-	LEDS_popProfileOverride(BrickedUI_syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
-	if (BrickedUI_forceSyncLED) BrickedUI_forceSyncLED();
+	LEDS_popProfileOverride(bricked_hooks.syncLED ? LIGHT_PROFILE_OFF : LIGHT_PROFILE_SLEEP);
+	if (bricked_hooks.forceSyncLED) bricked_hooks.forceSyncLED();
 
 	PWR_updateFrequency(-1, true);
 
@@ -4726,7 +4725,7 @@ void LEDS_applyRules()
 	// manual rules to be set on demand: LIGHT_PROFILE_SLEEP, LIGHT_PROFILE_AMBIENT
 	else {
 		int ov = LEDS_getProfileOverride();
-		if (BrickedUI_syncLED && ov == LIGHT_PROFILE_DEFAULT) return;
+		if (bricked_hooks.syncLED && ov == LIGHT_PROFILE_DEFAULT) return;
 		LEDS_setProfile(ov);
 	}
 }
