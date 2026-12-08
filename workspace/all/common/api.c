@@ -4320,8 +4320,8 @@ void PWR_update(int *_dirty, int *_show_setting, PWR_callback_t before_sleep, PW
 	if (PAD_isPressed(BTN_POWER) && !power_pressed_at && (now - pwr.resume_tick >= 1000))
 		power_pressed_at = now;
 
-	// 1.8-second Power button hold opens themed Sleep / Restart / Shutdown modal
-	if (power_pressed_at && PAD_isPressed(BTN_POWER) && (now - power_pressed_at >= 1800))
+	// 1-second Power button hold opens themed Sleep / Restart / Shutdown modal
+	if (power_pressed_at && PAD_isPressed(BTN_POWER) && (now - power_pressed_at >= 1000))
 	{
 		power_pressed_at = 0;
 		int choice = PWR_showPowerModal();
