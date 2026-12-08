@@ -124,6 +124,22 @@ static float shelf_vel = 0.0f;
 static float list_pos = 0.0f;
 static float list_vel = 0.0f;
 static float opts_sel_anim = 0.0f;
+static float opts_sel_vel = 0.0f;
+static float cfg_tab_vel = 0.0f;
+static float cfg_row_vel = 0.0f;
+static float hero_pop = 0.0f, hero_pop_vel = 0.0f; // selected cover's springy "pop" on every move
+
+// One spring for all UI motion: reaches 90% in 3 frames, overshoots ~20% and
+// settles in ~17 frames, so every move lands with the same small bounce.
+#define BRK_SPRING_K 0.34f
+#define BRK_SPRING_D 0.62f
+// returns 1 while still moving
+static int springTo(float* pos, float* vel, float target) {
+	*vel = (*vel + (target - *pos) * BRK_SPRING_K) * BRK_SPRING_D;
+	*pos += *vel;
+	if (fabsf(target - *pos) < 0.004f && fabsf(*vel) < 0.004f) { *pos = target; *vel = 0.0f; return 0; }
+	return 1;
+}
 static float opts_slide = 1.0f;
 static int opts_animating = 0;
 static float gloss_sweep = 1.0f;
@@ -1483,6 +1499,8 @@ void BrickedUI_forceSyncLED(void) {
 }
 
 void BrickedUI_onNavigate(int dir, int view_mode) {
+	hero_pop_vel += 0.55f; // kick: the cover swells, then settles with a small bounce
+	BrickedUI_haptic(1, 8); // light tick on every move (respects the Haptics setting)
 	gloss_sweep = 0.0f;
 	sparkle_tick = 15;
 	spawnSparks(view_mode == BRICKED_VIEW_SHELF ? (dir > 0 ? 158.0f : 82.0f) : 194.0f, 58.0f, THEMES[cur_theme].accent, 5);
@@ -1518,6 +1536,7 @@ int BrickedUI_isAnimating(void) {
 	if (cfg_animating || sw_animating) return 1;
 	if (fabsf(shelf_vel) > 0.004f) return 1;
 	if (fabsf(list_vel) > 0.004f) return 1;
+	if (fabsf(hero_pop) > 0.004f || fabsf(hero_pop_vel) > 0.004f) return 1;
 	if (gloss_sweep < 1.0f) return 1;
 	if (sparkle_tick > 0 || spark_count > 0) return 1;
 	if (slots_slide < 0.99f) return 1;
@@ -2027,9 +2046,8 @@ static void drawSettingsRows240(SDL_Surface* s, int x, int y, int w, const char*
 
 	float target_vis = (float)(sel_idx - win);
 	if (sel_anim_ptr) {
-		*sel_anim_ptr += (target_vis - *sel_anim_ptr) * 0.40f;
-		if (fabsf(target_vis - *sel_anim_ptr) < 0.02f) *sel_anim_ptr = target_vis;
-		else cfg_animating = 1;
+		if (fabsf(target_vis - *sel_anim_ptr) > 4.5f) { *sel_anim_ptr = target_vis; cfg_row_vel = 0.0f; }
+		if (springTo(sel_anim_ptr, &cfg_row_vel, target_vis)) cfg_animating = 1;
 		int hl_y = y + 20 + (int)roundf(*sel_anim_ptr * 16.0f);
 		pxNotchedRect(s, x + 6, hl_y, w - 12, 14, th->floor);
 		fillRect(s, x + 7, hl_y + 2, 2, 10, th->accent);
@@ -2061,9 +2079,7 @@ static void drawSettingsHub240(SDL_Surface* s, BrickedSettingsState* cfg, Bricke
 	cfg->slide += (1.0f - cfg->slide) * 0.32f;
 	if (cfg->slide > 0.99f) cfg->slide = 1.0f;
 	else cfg_animating = 1;
-	cfg->tab_anim += ((float)cfg->tab - cfg->tab_anim) * 0.32f;
-	if (fabsf((float)cfg->tab - cfg->tab_anim) < 0.02f) cfg->tab_anim = (float)cfg->tab;
-	else cfg_animating = 1;
+	if (springTo(&cfg->tab_anim, &cfg_tab_vel, (float)cfg->tab)) cfg_animating = 1;
 
 	blendRect(s, 0, 0, 240, 146, BRK_DIM_COLOR, (uint8_t)(BRK_DIM_ALPHA * cfg->slide));
 	int x = 8, y = 16 + (int)((1.0f - cfg->slide) * 140.0f), w = 224, h = 126;
@@ -2721,6 +2737,8 @@ void BrickedUI_renderHome(SDL_Surface* target,
                           int slot_idx,
                           BrickedSettingsState* cfg,
                           int battery_pct) {
+	springTo(&hero_pop, &hero_pop_vel, 0.0f);
+
 	if (!target) return;
 	if (!gba_fb) gba_fb = SDL_CreateRGBSurfaceWithFormat(0, 240, 160, 32, SDL_PIXELFORMAT_ARGB8888);
 	if (!gba_fb) return;
@@ -2744,7 +2762,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
 				while (diff >  (float)total * 0.5f) diff -= (float)total;
 				while (diff < -(float)total * 0.5f) diff += (float)total;
 			}
-			shelf_vel = (shelf_vel + diff * 0.28f) * 0.60f;
+			shelf_vel = (shelf_vel + diff * BRK_SPRING_K) * BRK_SPRING_D;
 			shelf_pos = fmodf(shelf_pos + shelf_vel + (float)total, (float)total);
 			if (fabsf(diff) < 0.004f && fabsf(shelf_vel) < 0.004f) { shelf_pos = (float)selected; shelf_vel = 0.0f; }
 		}
@@ -2776,7 +2794,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
 				int idx = vis_idx[k]; float rel = vis_rel[k], ab = fabsf(rel);
 				int isHero = (idx == selected && ab < 0.42f);
 				float t = 1.0f - ab; if (t < 0.0f) t = 0.0f;
-				int sz = 46 + (int)(t * 28.0f);
+				int sz = 46 + (int)(t * 28.0f) + (int)roundf(hero_pop * 8.0f * t);
 				int cx = 120 + (int)(rel * 80.0f), cy = 67 - (int)(t * 5.0f);
 				uint32_t cSh = 0x464A52, cLp = 0x626874, cMd = pickGameMood(items[idx].title, NULL, &cSh, &cLp);
 				drawGameMedia240(gba_fb, cx, cy, sz, &items[idx], isHero, cart_mode, cMd, cSh, cLp);
@@ -2819,7 +2837,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
 		// Spring-interpolated Hammer Metal Split List View
 		if (total > 0) {
 			float diff = (float)selected - list_pos;
-			list_vel = (list_vel + diff * 0.30f) * 0.56f;
+			list_vel = (list_vel + diff * BRK_SPRING_K) * BRK_SPRING_D;
 			list_pos += list_vel;
 			if (fabsf(diff) < 0.005f && fabsf(list_vel) < 0.005f) { list_pos = (float)selected; list_vel = 0.0f; }
 		}
@@ -2909,7 +2927,7 @@ void BrickedUI_renderHome(SDL_Surface* target,
 			fillRect(gba_fb, 141, thumbY, 5, thumbH, th->ink);
 			fillRect(gba_fb, 142, thumbY + 1, 3, thumbH - 2, mood);
 
-			int pop = (sparkle_tick > 10) ? 2 : 0;
+			int pop = (int)roundf(hero_pop * 8.0f);
 			if (paused_shot) {
 				drawGameMedia240(gba_fb, 194, 50, 60 + pop, cur, 1, cart_mode, mood, shellCol, lipCol);
 			} else {
@@ -3138,9 +3156,8 @@ void BrickedUI_renderOptionsList(SDL_Surface* target,
 	if (win < 0) win = 0;
 
 	float target_vis = (float)(selected - win);
-	if (fabsf(target_vis - opts_sel_anim) > 4.5f) opts_sel_anim = target_vis;
-	opts_sel_anim += (target_vis - opts_sel_anim) * 0.38f;
-	if (fabsf(target_vis - opts_sel_anim) < 0.02f) opts_sel_anim = target_vis;
+	if (fabsf(target_vis - opts_sel_anim) > 4.5f) { opts_sel_anim = target_vis; opts_sel_vel = 0.0f; }
+	if (springTo(&opts_sel_anim, &opts_sel_vel, target_vis)) opts_animating = 1;
 	else opts_animating = 1;
 
 	for (int k = 0; k < max_vis && (win + k) < count; k++) {
