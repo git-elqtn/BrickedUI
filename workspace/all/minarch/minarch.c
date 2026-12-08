@@ -444,7 +444,8 @@ static char minarch_paused_rom[MAX_PATH] = {0};
 static char minarch_paused_core[MAX_PATH] = {0};
 static SDL_Surface* minarch_paused_shot = NULL;
 static SDL_Surface* minarch_exit_shot = NULL;   // last frame of a game that was just quit
-static int minarch_audio_paused = 0;            // game audio device is open but paused (game paused in RAM)
+static int minarch_audio_paused = 0;            // game audio device is open but paused (game paused in RAM, or between games)
+static double minarch_audio_rate = 0, minarch_audio_fps = 0; // what the open device was set up for
 
 SDL_Surface* Minarch_takeExitShot(void) {
 	SDL_Surface* s = minarch_exit_shot;
@@ -497,9 +498,11 @@ void Minarch_unloadPausedGame(int save_state_first) {
 	Config_quit();
 	Special_quit();
 	Input_reset();
-	SND_removeDeviceWatcher();
-	SND_quit();
-	minarch_audio_paused = 0;
+	// keep the audio device open (paused) for the next game: opening it again
+	// costs about half a second on the Brick
+	SND_overrideMute(1);
+	SND_pauseAudio(true);
+	minarch_audio_paused = 1;
 	Menu_waitScreenshot();
 
 	rewind_init_ready = 0;
@@ -603,6 +606,7 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 			SND_overrideMute(1);
 			SND_init(core.sample_rate, core.fps);
 			SND_registerDeviceWatcher(Audio_onSinkChanged);
+			minarch_audio_rate = core.sample_rate; minarch_audio_fps = core.fps;
 		}
 		SND_overrideMute(0);
 		SetVolume(GetVolume());
@@ -673,10 +677,18 @@ int Minarch_launchOrResume(SDL_Surface** shared_screen, const char* core_path, c
 		Config_readOptions();
 		Config_readControls();
 
-		BrickedUI_audioQuitAfterDrain(150); // the menu-sound device yields to the game
-		SND_overrideMute(1);
-		SND_init(core.sample_rate, core.fps);
-		SND_registerDeviceWatcher(Audio_onSinkChanged);
+		if (minarch_audio_paused && minarch_audio_rate == core.sample_rate && minarch_audio_fps == core.fps) {
+			// same audio format as the last game: reuse the open device
+			SND_pauseAudio(false);
+			minarch_audio_paused = 0;
+		} else {
+			if (minarch_audio_paused) { SND_removeDeviceWatcher(); SND_quit(); minarch_audio_paused = 0; }
+			BrickedUI_audioQuitAfterDrain(150); // the menu-sound device yields to the game
+			SND_overrideMute(1);
+			SND_init(core.sample_rate, core.fps);
+			SND_registerDeviceWatcher(Audio_onSinkChanged);
+			minarch_audio_rate = core.sample_rate; minarch_audio_fps = core.fps;
+		}
 		SND_overrideMute(0);
 		SetVolume(GetVolume());
 

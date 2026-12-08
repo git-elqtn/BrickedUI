@@ -747,11 +747,19 @@ void PLAT_updateShader(int i, const char *filename, int *scale, int *filter, int
     }
     ShaderPass* shader_pass = &shaders[i];
 
+    // Launches and preset changes ask for the same shader several times; each
+    // load recompiled it from source (hundreds of ms on the Brick's GPU). Keep
+    // the compiled program when the file name has not changed.
+    static char loaded_name[MAXSHADERS][256];
     if (filename != NULL) {
-        SDL_GL_MakeCurrent(vid.window, vid.gl_context);
-        LOG_info("loading shader \n");
-
-		init_shader_program(shader_pass->program, SHADERS_FOLDER "/glsl", filename);
+        if (shader_pass->program && shader_pass->program->shader_p != 0 && strcmp(loaded_name[i], filename) == 0) {
+            LOG_info("shader %s already loaded, keeping it\n", filename);
+        } else {
+            SDL_GL_MakeCurrent(vid.window, vid.gl_context);
+            LOG_info("loading shader \n");
+            init_shader_program(shader_pass->program, SHADERS_FOLDER "/glsl", filename);
+            snprintf(loaded_name[i], sizeof(loaded_name[i]), "%s", filename);
+        }
 	}
     if (scale != NULL) {
         shader_pass->scale = *scale +1;
